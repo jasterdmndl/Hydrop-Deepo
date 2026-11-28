@@ -62,6 +62,7 @@ describe("post-auth redirect path", () => {
   it("redirects signed-out and unactivated sessions away from module routes", () => {
     expect(postAuthRedirectPath("signed-out", false, "/calendar")).toBe("/");
     expect(postAuthRedirectPath("signed-in", true, "/calendar")).toBe("/");
+    expect(postAuthRedirectPath("signed-in", true, "/inventory")).toBe("/");
   });
 
   it("does not redirect when already at root", () => {

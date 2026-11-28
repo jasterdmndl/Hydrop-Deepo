@@ -9,8 +9,10 @@ import { MIGRATIONS_DIR, runMigrations } from "../src/db/migrate.js";
 import { ManualClock } from "../src/shared/clock.js";
 import {
   activatedAccount,
+  completeOwnerRecoverySetup,
   createTestContext,
   provision,
+  seedPreUpgradeAccount,
   signIn,
   type SignedIn,
   type TestContext,
@@ -3311,20 +3313,10 @@ describe("POS station day and refill sales", () => {
 
         const clock = new ManualClock("2026-11-22T10:00:00+08:00");
         const upgradeApp = createApp({ db: upgradeDb, clock });
-        const upCtx: TestContext = {
-          db: upgradeDb,
-          clock,
-          app: upgradeApp,
-          close: () => upgradeDb.close(),
-        };
-        const upOwner = await activatedAccount(upCtx, "upowner", "OWNER");
-        const upCashier = await activatedAccount(upCtx, "upcashier", "CASHIER" as unknown as Parameters<typeof activatedAccount>[2]);
-
-        const { rows: userRows } = await upgradeDb.query<{ id: string; username: string }>(
-          `SELECT id, username FROM app_users WHERE username IN ('upowner', 'upcashier')`,
-        );
-        const ownerId = userRows.find((r) => r.username === "upowner")!.id;
-        const cashierId = userRows.find((r) => r.username === "upcashier")!.id;
+        const upOwner = await seedPreUpgradeAccount(upgradeDb, "upowner", "OWNER");
+        const upCashier = await seedPreUpgradeAccount(upgradeDb, "upcashier", "CASHIER");
+        const ownerId = upOwner.id;
+        const cashierId = upCashier.id;
 
         const { rows: roundRows } = await upgradeDb.query<{ id: string }>(
           `UPDATE inventory_items
@@ -3419,7 +3411,7 @@ describe("POS station day and refill sales", () => {
           [s2[0]!.id, roundId],
         );
 
-        // Run forward migrations 0010 and 0011 on the upgraded DB
+        // Run forward migrations 0010 through 0025 on the upgraded DB
         const newlyApplied = await runMigrations(upgradeDb);
         expect(newlyApplied).toEqual([
           "0010_pos_container_included_gripo.sql",
@@ -3437,6 +3429,7 @@ describe("POS station day and refill sales", () => {
           "0022_inventory_movement_request_tombstones.sql",
           "0023_inventory_late_entries_and_reviews.sql",
           "0024_inventory_movement_corrections.sql",
+          "0025_auth_password_recovery.sql",
         ]);
 
         const cashierAfter = await signIn(upgradeApp, "upcashier", upCashier.password);
@@ -3579,6 +3572,7 @@ describe("POS station day and refill sales", () => {
           "0022_inventory_movement_request_tombstones.sql",
           "0023_inventory_late_entries_and_reviews.sql",
           "0024_inventory_movement_corrections.sql",
+          "0025_auth_password_recovery.sql",
         ]);
       } finally {
         await revisedDb.close();
@@ -3621,20 +3615,10 @@ describe("POS station day and refill sales", () => {
 
         const clock = new ManualClock("2026-11-22T11:00:00+08:00");
         const upgradeApp = createApp({ db: upgradeDb, clock });
-        const upCtx: TestContext = {
-          db: upgradeDb,
-          clock,
-          app: upgradeApp,
-          close: () => upgradeDb.close(),
-        };
-        const upOwner = await activatedAccount(upCtx, "f6owner", "OWNER");
-        const upCashier = await activatedAccount(upCtx, "f6cashier", "CASHIER" as unknown as Parameters<typeof activatedAccount>[2]);
-
-        const { rows: userRows } = await upgradeDb.query<{ id: string; username: string }>(
-          `SELECT id, username FROM app_users WHERE username IN ('f6owner', 'f6cashier')`,
-        );
-        const ownerId = userRows.find((r) => r.username === "f6owner")!.id;
-        const cashierId = userRows.find((r) => r.username === "f6cashier")!.id;
+        const upOwner = await seedPreUpgradeAccount(upgradeDb, "f6owner", "OWNER");
+        const upCashier = await seedPreUpgradeAccount(upgradeDb, "f6cashier", "CASHIER");
+        const ownerId = upOwner.id;
+        const cashierId = upCashier.id;
 
         const { rows: roundRows } = await upgradeDb.query<{ id: string }>(
           `UPDATE inventory_items
@@ -3698,7 +3682,7 @@ describe("POS station day and refill sales", () => {
           [pendingRows[0]!.id, roundId],
         );
 
-        // Upgrade via 0010 + 0011
+        // Upgrade via 0010 through 0025
         const applied = await runMigrations(upgradeDb);
         expect(applied).toEqual([
           "0010_pos_container_included_gripo.sql",
@@ -3716,10 +3700,11 @@ describe("POS station day and refill sales", () => {
           "0022_inventory_movement_request_tombstones.sql",
           "0023_inventory_late_entries_and_reviews.sql",
           "0024_inventory_movement_corrections.sql",
+          "0025_auth_password_recovery.sql",
         ]);
 
         const cashier = await signIn(upgradeApp, "f6cashier", upCashier.password);
-        const owner = await signIn(upgradeApp, "f6owner", upOwner.password);
+        const owner = await completeOwnerRecoverySetup(upgradeApp, await signIn(upgradeApp, "f6owner", upOwner.password));
 
         // Confirm the legacy PAYMENT_PENDING checkout (sending legacy payload without includedGripo)
         const confirmRes = await request(upgradeApp)
@@ -3862,20 +3847,10 @@ describe("POS station day and refill sales", () => {
 
         const clock = new ManualClock("2026-11-22T11:30:00+08:00");
         const upgradeApp = createApp({ db: upgradeDb, clock });
-        const upCtx: TestContext = {
-          db: upgradeDb,
-          clock,
-          app: upgradeApp,
-          close: () => upgradeDb.close(),
-        };
-        const upOwner = await activatedAccount(upCtx, "f7owner", "OWNER");
-        const upCashier = await activatedAccount(upCtx, "f7cashier", "CASHIER" as unknown as Parameters<typeof activatedAccount>[2]);
-
-        const { rows: userRows } = await upgradeDb.query<{ id: string; username: string }>(
-          `SELECT id, username FROM app_users WHERE username IN ('f7owner', 'f7cashier')`,
-        );
-        const ownerId = userRows.find((r) => r.username === "f7owner")!.id;
-        const cashierId = userRows.find((r) => r.username === "f7cashier")!.id;
+        const upOwner = await seedPreUpgradeAccount(upgradeDb, "f7owner", "OWNER");
+        const upCashier = await seedPreUpgradeAccount(upgradeDb, "f7cashier", "CASHIER");
+        const ownerId = upOwner.id;
+        const cashierId = upCashier.id;
 
         const { rows: roundRows } = await upgradeDb.query<{ id: string }>(
           `UPDATE inventory_items
@@ -4018,10 +3993,11 @@ describe("POS station day and refill sales", () => {
           "0022_inventory_movement_request_tombstones.sql",
           "0023_inventory_late_entries_and_reviews.sql",
           "0024_inventory_movement_corrections.sql",
+          "0025_auth_password_recovery.sql",
         ]);
 
         const cashier = await signIn(upgradeApp, "f7cashier", upCashier.password);
-        const owner = await signIn(upgradeApp, "f7owner", upOwner.password);
+        const owner = await completeOwnerRecoverySetup(upgradeApp, await signIn(upgradeApp, "f7owner", upOwner.password));
 
         // 1. Legacy DRAFT cannot start cash payment without a faucet choice
         const beginRes = await request(upgradeApp)
@@ -4181,20 +4157,10 @@ describe("POS station day and refill sales", () => {
 
         const clock = new ManualClock("2026-11-22T23:45:00+08:00");
         const upgradeApp = createApp({ db: upgradeDb, clock });
-        const upCtx: TestContext = {
-          db: upgradeDb,
-          clock,
-          app: upgradeApp,
-          close: () => upgradeDb.close(),
-        };
-        const upOwner = await activatedAccount(upCtx, "f7bowner", "OWNER");
-        const upCashier = await activatedAccount(upCtx, "f7bcashier", "CASHIER" as unknown as Parameters<typeof activatedAccount>[2]);
-
-        const { rows: userRows } = await upgradeDb.query<{ id: string; username: string }>(
-          `SELECT id, username FROM app_users WHERE username IN ('f7bowner', 'f7bcashier')`,
-        );
-        const ownerId = userRows.find((r) => r.username === "f7bowner")!.id;
-        const cashierId = userRows.find((r) => r.username === "f7bcashier")!.id;
+        const upOwner = await seedPreUpgradeAccount(upgradeDb, "f7bowner", "OWNER");
+        const upCashier = await seedPreUpgradeAccount(upgradeDb, "f7bcashier", "CASHIER");
+        const ownerId = upOwner.id;
+        const cashierId = upCashier.id;
 
         const { rows: roundRows } = await upgradeDb.query<{ id: string }>(
           `UPDATE inventory_items
@@ -4269,13 +4235,14 @@ describe("POS station day and refill sales", () => {
           "0022_inventory_movement_request_tombstones.sql",
           "0023_inventory_late_entries_and_reviews.sql",
           "0024_inventory_movement_corrections.sql",
+          "0025_auth_password_recovery.sql",
         ]);
 
         // Cross Asia/Manila midnight with cash collection never started on draftRef
         clock.set("2026-11-23T00:15:00+08:00");
 
         const cashier = await signIn(upgradeApp, "f7bcashier", upCashier.password);
-        const owner = await signIn(upgradeApp, "f7bowner", upOwner.password);
+        const owner = await completeOwnerRecoverySetup(upgradeApp, await signIn(upgradeApp, "f7bowner", upOwner.password));
 
         const lateDraftConfirm = await request(upgradeApp)
           .post(`/api/pos/checkouts/${draftRef}/confirm`)

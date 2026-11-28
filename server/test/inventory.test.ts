@@ -9,8 +9,10 @@ import { MIGRATIONS_DIR, runMigrations } from "../src/db/migrate.js";
 import { ManualClock } from "../src/shared/clock.js";
 import {
   activatedAccount,
+  completeOwnerRecoverySetup,
   createTestContext,
   provision,
+  seedPreUpgradeAccount,
   signIn,
   type SignedIn,
   type TestContext,
@@ -1281,13 +1283,10 @@ describe("Final Inventory Task 1 — operating supplies, receiving, usage, and D
       const app = createApp({ db, clock, secureCookies: false });
       const localCtx: TestContext = { db, clock, app, close: () => db.close() };
 
-      const ownerAcct = await activatedAccount(localCtx, "upg_owner", "OWNER");
-      const empAcct = await activatedAccount(localCtx, "upg_emp", "EMPLOYEE");
-      const { rows: userRows } = await db.query<{ id: string; username: string }>(
-        `SELECT id, username FROM app_users WHERE username IN ('upg_owner', 'upg_emp')`,
-      );
-      const ownerId = userRows.find((u) => u.username === "upg_owner")!.id;
-      const empId = userRows.find((u) => u.username === "upg_emp")!.id;
+      const upgOwner = await seedPreUpgradeAccount(db, "upg_owner", "OWNER");
+      const upgEmp = await seedPreUpgradeAccount(db, "upg_emp", "EMPLOYEE");
+      const ownerId = upgOwner.id;
+      const empId = upgEmp.id;
 
       // Seed pre-0021 Round opening count, standalone merchandise + opening count, and POS sale movement directly in SQL.
       const { rows: roundRows } = await db.query<{ id: string }>(
@@ -1372,14 +1371,18 @@ describe("Final Inventory Task 1 — operating supplies, receiving, usage, and D
         [roundId, merchId, saleId, empId],
       );
 
-      // Apply migrations 0021 through 0023 onto the populated database.
+      // Apply migrations 0021 through 0025 onto the populated database.
       const newlyApplied = await runMigrations(db, MIGRATIONS_DIR);
       expect(newlyApplied).toEqual([
         "0021_inventory_supplies_and_movements.sql",
         "0022_inventory_movement_request_tombstones.sql",
         "0023_inventory_late_entries_and_reviews.sql",
         "0024_inventory_movement_corrections.sql",
+        "0025_auth_password_recovery.sql",
       ]);
+
+      const empAcct = await signIn(app, "upg_emp", upgEmp.password);
+      const ownerAcct = await completeOwnerRecoverySetup(app, await signIn(app, "upg_owner", upgOwner.password));
 
       const afterItems = await request(app).get("/api/inventory/items").set("Cookie", empAcct.cookie);
       expect(afterItems.status).toBe(200);

@@ -8,6 +8,7 @@
     "migrate": "tsx --env-file-if-exists=.env src/cli/migrate.ts",
     "rollback:employee-role": "tsx --env-file-if-exists=.env src/cli/rollback-employee-role.ts",
     "provision": "tsx --env-file-if-exists=.env src/cli/provision.ts",
+    "recover:owner": "tsx --env-file-if-exists=.env src/cli/recover-owner.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "tsc -p tsconfig.build.json",

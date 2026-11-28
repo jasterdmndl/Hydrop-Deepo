@@ -7,7 +7,26 @@ export interface UserRecord {
   role: Role;
   passwordHash: string;
   mustChangePassword: boolean;
+  hasActiveRecoveryCode: boolean;
   disabledAt: Date | null;
+}
+
+export type RecoveryCodeStatus = "PENDING" | "ACTIVE" | "REPLACED" | "USED" | "REVOKED";
+
+export interface RecoveryCodeRecord {
+  id: string;
+  userId: string;
+  status: RecoveryCodeStatus;
+  createdAt: Date;
+  confirmedAt: Date | null;
+  retiredAt: Date | null;
+  retiredReason: string | null;
+}
+
+export interface ActiveRecoveryCodeWithHash {
+  id: string;
+  userId: string;
+  codeHash: string;
 }
 
 export interface SessionRecord {
@@ -30,7 +49,12 @@ export interface ThrottleRecord {
 
 const USER_COLUMNS = `
   u.id, u.username, u.role, u.password_hash AS "passwordHash",
-  u.must_change_password AS "mustChangePassword", u.disabled_at AS "disabledAt"`;
+  u.must_change_password AS "mustChangePassword",
+  EXISTS (
+    SELECT 1 FROM auth_recovery_codes rc
+     WHERE rc.user_id = u.id AND rc.status = 'ACTIVE'
+  ) AS "hasActiveRecoveryCode",
+  u.disabled_at AS "disabledAt"`;
 
 const SESSION_COLUMNS = `
   s.id, s.user_id AS "userId", s.csrf_token AS "csrfToken", s.created_at AS "createdAt",
@@ -39,6 +63,14 @@ const SESSION_COLUMNS = `
 
 /** PostgreSQL adapter for accounts, sessions and sign-in throttling. */
 export const authRepository = {
+  async findUserById(db: Queryable, userId: string): Promise<UserRecord | undefined> {
+    const { rows } = await db.query<UserRecord>(
+      `SELECT ${USER_COLUMNS} FROM app_users u WHERE u.id = $1`,
+      [userId],
+    );
+    return rows[0];
+  },
+
   async findUserByUsername(db: Queryable, username: string): Promise<UserRecord | undefined> {
     const { rows } = await db.query<UserRecord>(
       `SELECT ${USER_COLUMNS} FROM app_users u WHERE u.username_key = lower($1)`,
@@ -53,6 +85,22 @@ export const authRepository = {
       [userId],
     );
     return rows[0];
+  },
+
+  /**
+   * Locks the Owner row and all active Employee candidate rows in ascending
+   * account-ID order so multi-account resets cannot deadlock with single-account logins.
+   */
+  async lockOwnerAndActiveEmployees(db: Queryable, ownerUserId: string): Promise<UserRecord[]> {
+    const { rows } = await db.query<UserRecord>(
+      `SELECT ${USER_COLUMNS}
+         FROM app_users u
+        WHERE u.id = $1 OR (u.role = 'EMPLOYEE' AND u.disabled_at IS NULL)
+        ORDER BY u.id ASC
+          FOR UPDATE`,
+      [ownerUserId],
+    );
+    return rows;
   },
 
   async insertUser(
@@ -108,6 +156,10 @@ export const authRepository = {
                 'id', u.id, 'username', u.username, 'role', u.role,
                 'passwordHash', u.password_hash,
                 'mustChangePassword', u.must_change_password,
+                'hasActiveRecoveryCode', EXISTS (
+                  SELECT 1 FROM auth_recovery_codes rc
+                   WHERE rc.user_id = u.id AND rc.status = 'ACTIVE'
+                ),
                 'disabledAt', u.disabled_at
               ) AS "user"
          FROM auth_sessions s JOIN app_users u ON u.id = s.user_id
@@ -122,6 +174,116 @@ export const authRepository = {
       session,
       user: { ...parsedUser, disabledAt: parsedUser.disabledAt ? new Date(parsedUser.disabledAt) : null },
     };
+  },
+
+  async findSessionById(db: Queryable, sessionId: string): Promise<SessionRecord | undefined> {
+    const { rows } = await db.query<SessionRecord>(
+      `SELECT ${SESSION_COLUMNS} FROM auth_sessions s WHERE s.id = $1`,
+      [sessionId],
+    );
+    return rows[0];
+  },
+
+  async findRecoveryCodeById(
+    db: Queryable,
+    userId: string,
+    setupId: string,
+  ): Promise<RecoveryCodeRecord | undefined> {
+    const { rows } = await db.query<RecoveryCodeRecord>(
+      `SELECT id, user_id AS "userId", status, created_at AS "createdAt",
+              confirmed_at AS "confirmedAt", retired_at AS "retiredAt",
+              retired_reason AS "retiredReason"
+         FROM auth_recovery_codes
+        WHERE id = $1 AND user_id = $2`,
+      [setupId, userId],
+    );
+    return rows[0];
+  },
+
+  async replacePendingRecoveryCodes(
+    db: Queryable,
+    userId: string,
+    now: Date,
+    reason: string,
+  ): Promise<void> {
+    await db.query(
+      `UPDATE auth_recovery_codes
+          SET status = 'REPLACED', retired_at = $2, retired_reason = $3
+        WHERE user_id = $1 AND status = 'PENDING'`,
+      [userId, now, reason],
+    );
+  },
+
+  async insertPendingRecoveryCode(
+    db: Queryable,
+    input: { userId: string; codeHash: string; now: Date },
+  ): Promise<string> {
+    const { rows } = await db.query<{ id: string }>(
+      `INSERT INTO auth_recovery_codes (user_id, code_hash, status, created_at)
+       VALUES ($1, $2, 'PENDING', $3)
+       RETURNING id`,
+      [input.userId, input.codeHash, input.now],
+    );
+    return rows[0]!.id;
+  },
+
+  async activatePendingRecoveryCode(
+    db: Queryable,
+    userId: string,
+    setupId: string,
+    now: Date,
+  ): Promise<boolean> {
+    const { rows } = await db.query<{ id: string }>(
+      `UPDATE auth_recovery_codes
+          SET status = 'ACTIVE', confirmed_at = $3
+        WHERE id = $1 AND user_id = $2 AND status = 'PENDING'
+        RETURNING id`,
+      [setupId, userId, now],
+    );
+    return rows.length === 1;
+  },
+
+  async findActiveRecoveryCodeWithHash(
+    db: Queryable,
+    userId: string,
+  ): Promise<ActiveRecoveryCodeWithHash | undefined> {
+    const { rows } = await db.query<ActiveRecoveryCodeWithHash>(
+      `SELECT id, user_id AS "userId", code_hash AS "codeHash"
+         FROM auth_recovery_codes
+        WHERE user_id = $1 AND status = 'ACTIVE'`,
+      [userId],
+    );
+    return rows[0];
+  },
+
+  async consumeActiveRecoveryCode(
+    db: Queryable,
+    userId: string,
+    codeId: string,
+    now: Date,
+  ): Promise<boolean> {
+    const { rows } = await db.query<{ id: string }>(
+      `UPDATE auth_recovery_codes
+          SET status = 'USED', retired_at = $3, retired_reason = 'used_for_owner_recovery'
+        WHERE id = $1 AND user_id = $2 AND status = 'ACTIVE'
+        RETURNING id`,
+      [codeId, userId, now],
+    );
+    return rows.length === 1;
+  },
+
+  async revokeAllRecoveryCodes(
+    db: Queryable,
+    userId: string,
+    now: Date,
+    reason: string,
+  ): Promise<void> {
+    await db.query(
+      `UPDATE auth_recovery_codes
+          SET status = 'REVOKED', retired_at = $2, retired_reason = $3
+        WHERE user_id = $1 AND status IN ('ACTIVE', 'PENDING')`,
+      [userId, now, reason],
+    );
   },
 
   /** Records active use. Never moves activity backwards. */
@@ -147,6 +309,24 @@ export const authRepository = {
       `UPDATE auth_sessions SET revoked_at = $2, revoke_reason = $3
         WHERE user_id = $1 AND revoked_at IS NULL`,
       [userId, now, reason],
+    );
+  },
+
+  async insertPasswordResetAudit(
+    db: Queryable,
+    input: {
+      targetUserId: string;
+      method: "OWNER_RESET_EMPLOYEE" | "OWNER_RECOVERY_CODE" | "ASSISTED_OWNER_RECOVERY";
+      actorUserId: string | null;
+      actorIdentifier: string;
+      now: Date;
+    },
+  ): Promise<void> {
+    await db.query(
+      `INSERT INTO auth_password_reset_audit
+         (target_user_id, method, actor_user_id, actor_identifier, created_at)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [input.targetUserId, input.method, input.actorUserId, input.actorIdentifier, input.now],
     );
   },
 

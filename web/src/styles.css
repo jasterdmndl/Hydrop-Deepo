@@ -234,6 +234,37 @@ textarea:focus-visible {
   gap: 16px;
 }
 
+.auth-card--wide {
+  max-width: 480px;
+}
+
+.recovery-code-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+}
+
+.recovery-code-box__label {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.recovery-code-box__value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-size: 1.0625rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1.6;
+  color: var(--navy-900);
+  word-break: break-word;
+  user-select: all;
+}
+
 .auth-card h1 {
   font-size: 1.5rem;
   font-weight: 700;
@@ -633,6 +664,56 @@ textarea:focus-visible {
   font-size: 0.8125rem;
   color: #63758b;
   margin-top: 10px;
+}
+
+.login-forgot-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  min-height: 44px;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: #1769e0;
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.login-forgot-link:hover:not(:disabled) {
+  background: #eff6ff;
+  text-decoration: underline;
+}
+
+.login-forgot-link:focus-visible {
+  outline: 2px solid #1769e0;
+  outline-offset: 2px;
+}
+
+.forgot-guidance {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+
+.forgot-guidance p {
+  margin: 0;
+}
+
+.forgot-form,
+.forgot-success {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.login-forgot-back {
+  min-height: 44px;
 }
 
 /* App Shell */
@@ -4069,6 +4150,83 @@ textarea:focus-visible {
   font-size: 0.875rem;
   color: #7c4600;
   overflow-wrap: anywhere;
+}
+
+.home-owner-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--card);
+}
+
+.home-owner-action__text {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.home-owner-action__title {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--navy-900);
+  margin: 0 0 4px;
+}
+
+.home-owner-action__desc {
+  font-size: 0.875rem;
+  color: var(--text-muted);
+  margin: 0;
+}
+
+.owner-reset-modal__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.owner-reset-modal__header h2 {
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--navy-900);
+  margin: 0;
+}
+
+.owner-reset-modal__form,
+.owner-reset-modal__result {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.owner-reset-modal__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.owner-reset-modal__actions > .button {
+  flex: 1 1 160px;
+}
+
+.owner-reset-confirm-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 0.875rem;
+  color: var(--text-strong);
+  cursor: pointer;
+}
+
+.owner-reset-confirm-check input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  margin-top: 2px;
+  flex-shrink: 0;
 }
 
 .home-footer-note {
