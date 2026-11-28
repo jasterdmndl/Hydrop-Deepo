@@ -77,8 +77,13 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   if (!response.ok) {
     const code = payload.error?.code ?? "HTTP_ERROR";
     const message = payload.error?.message ?? "Something went wrong. Please try again.";
-    // A failed sign-in attempt is not the end of a session, and stale responses after reauth are ignored.
-    if (response.status === 401 && path !== "/api/auth/login" && requestGeneration === authGeneration) {
+    // A failed sign-in or recovery attempt is not the end of a session, and stale responses after reauth are ignored.
+    if (
+      response.status === 401 &&
+      path !== "/api/auth/login" &&
+      path !== "/api/auth/owner-recovery" &&
+      requestGeneration === authGeneration
+    ) {
       sessionEndedListeners.forEach((l) => l(code));
     }
     throw new ApiError(response.status, code, message, payload);

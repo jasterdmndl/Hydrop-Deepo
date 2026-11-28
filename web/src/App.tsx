@@ -4,6 +4,7 @@ import { ChangePasswordPage } from "./auth/ChangePasswordPage";
 import { IdleWarning } from "./auth/IdleWarning";
 import { postAuthRedirectPath } from "./auth/idle";
 import { LoginPage } from "./auth/LoginPage";
+import { RecoveryCodeSetupPage } from "./auth/RecoveryCodeSetupPage";
 import { CalendarPage } from "./calendar/CalendarPage";
 import { ChooseModule, WorkspaceSidebarProvider } from "./ChooseModule";
 import { DashboardPage } from "./dashboard/DashboardPage";
@@ -15,7 +16,7 @@ function AppRoutes() {
   const location = useLocation();
   const redirectPath = postAuthRedirectPath(
     state.status,
-    state.status === "signed-in" && state.user.mustChangePassword,
+    state.status === "signed-in" && (state.user.mustChangePassword || state.user.needsRecoveryCodeSetup),
     location.pathname,
   );
 
@@ -43,9 +44,12 @@ function AppRoutes() {
     return <LoginPage notice={state.notice} noticeId={state.noticeId} />;
   }
 
-  // Enforce password replacement across all URLs before any module access.
+  // Enforce password replacement and Owner recovery code setup across all URLs before any module access.
   if (state.user.mustChangePassword) {
     return <ChangePasswordPage />;
+  }
+  if (state.user.needsRecoveryCodeSetup) {
+    return <RecoveryCodeSetupPage />;
   }
 
   return (

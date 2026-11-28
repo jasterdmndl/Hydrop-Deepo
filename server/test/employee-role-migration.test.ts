@@ -41,6 +41,7 @@ describe("DEC-114 Employee role rename and migration 0017", () => {
       username: "emp1",
       role: "EMPLOYEE",
       mustChangePassword: false,
+      needsRecoveryCodeSetup: false,
     });
 
     const sessionRes = await request(ctx.app).get("/api/auth/session").set("Cookie", emp.cookie);
@@ -211,6 +212,7 @@ describe("DEC-114 Employee role rename and migration 0017", () => {
       username: "cashier1",
       role: "EMPLOYEE",
       mustChangePassword: false,
+      needsRecoveryCodeSetup: false,
     });
 
     const empModules = await request(app).get("/api/modules").set("Cookie", employee.cookie);
@@ -592,6 +594,7 @@ describe("DEC-114 Employee role rename and migration 0017", () => {
       username: "cashier1",
       role: "EMPLOYEE",
       mustChangePassword: false,
+      needsRecoveryCodeSetup: false,
     });
     expect((await request(compatPosApp).get("/api/pos/day").set("Cookie", employeeAfter.cookie)).status).toBe(200);
     expect((await request(dec114App).get("/api/pos/day").set("Cookie", employeeAfter.cookie)).status).toBe(200);

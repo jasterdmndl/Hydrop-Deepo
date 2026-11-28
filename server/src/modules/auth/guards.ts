@@ -115,10 +115,14 @@ export const requireSameOrigin: RequestHandler = (req, res, next) => {
   next();
 };
 
-/** Temporary passwords must be replaced before any module access. */
+/** Temporary passwords and Owner recovery code setup must complete before module access. */
 export const requireActivatedAccount: RequestHandler = (req, res, next) => {
   if (req.auth?.user.mustChangePassword) {
     sendError(res, 403, "PASSWORD_CHANGE_REQUIRED", "Set a new password before continuing.");
+    return;
+  }
+  if (req.auth?.user.needsRecoveryCodeSetup) {
+    sendError(res, 403, "RECOVERY_CODE_SETUP_REQUIRED", "Save and confirm your recovery code before continuing.");
     return;
   }
   next();

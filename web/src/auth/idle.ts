@@ -61,17 +61,17 @@ export function resolveLogoutOutcome(error: unknown): LogoutOutcome {
 }
 
 /**
- * Unauthenticated views and the mandatory password-change gate live at "/".
+ * Unauthenticated views and mandatory account-setup gates live at "/".
  * Preserves the current path while the initial session check is loading so an
  * authenticated reload on a module route stays on that module (NAV-001).
  */
 export function postAuthRedirectPath(
   status: "loading" | "signed-out" | "signed-in",
-  mustChangePassword: boolean,
+  needsAuthSetup: boolean,
   pathname: string,
 ): "/" | null {
   if (status === "loading") return null;
-  if ((status === "signed-out" || mustChangePassword) && pathname !== "/") {
+  if ((status === "signed-out" || needsAuthSetup) && pathname !== "/") {
     return "/";
   }
   return null;

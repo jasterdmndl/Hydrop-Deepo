@@ -3,6 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 import { api, ApiError } from "./api";
 import { LogoutErrorBanner, useAuth, useSignedInUser } from "./auth/AuthContext";
 import { idlePhase } from "./auth/idle";
+import { ResetEmployeePassword } from "./auth/ResetEmployeePassword";
 import { createRequestTracker, type RemindersResponse } from "./calendar/calendarView";
 import {
   buildOverdueAttention,
@@ -991,6 +992,8 @@ export function ChooseModule() {
           </div>
         </section>
       )}
+
+      {user.role === "OWNER" && <ResetEmployeePassword />}
 
       <p className="home-footer-note">
         <span className="home-footer-note__icon" aria-hidden="true">

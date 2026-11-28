@@ -3,6 +3,7 @@ import { ApiError } from "../api";
 import { nextNoticeId } from "../notifications/noticeTiming";
 import { TemporaryNotice } from "../notifications/TemporaryNotice";
 import { useAuth } from "./AuthContext";
+import { ForgotPasswordPage } from "./ForgotPasswordPage";
 import loginLogoUrl from "./login-logo.png";
 
 interface LoginErrorState {
@@ -30,6 +31,67 @@ function EyeIcon({ open }: { open: boolean }) {
   );
 }
 
+export function LoginBrandPanel() {
+  return (
+    <section className="login-brand-panel" aria-label="Station overview">
+      <div className="login-brand-panel__brand">
+        <span className="login-brand-panel__name">Hydrop Deepo</span>
+        <span className="login-brand-panel__tag">WATER REFILLING STATION</span>
+      </div>
+
+      <div className="login-brand-panel__body">
+        <h2 className="login-brand-panel__headline">
+          Fresh water.{" "}
+          <br />
+          Smooth operations.
+        </h2>
+        <p className="login-brand-panel__lead">
+          Your everyday workspace for refills, sales insights, and station activities.
+        </p>
+
+        <ul className="login-brand-panel__features">
+          <li>
+            <span className="login-brand-panel__feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="8" cy="20" r="1.5" />
+                <circle cx="18" cy="20" r="1.5" />
+                <path d="M2.5 4h2.6l2.3 10.6a1.5 1.5 0 0 0 1.5 1.2h8.9a1.5 1.5 0 0 0 1.4-1.1l1.6-6.7H6.1" />
+              </svg>
+            </span>
+            <span>Simple, cash-only checkout</span>
+          </li>
+          <li>
+            <span className="login-brand-panel__feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M4 20h16" />
+                <path d="M7 20v-6" />
+                <path d="M12 20V10" />
+                <path d="M17 20V6" />
+                <path d="m4 11 5-4 4 2 7-5" />
+              </svg>
+            </span>
+            <span>A clearer view of every sale</span>
+          </li>
+          <li>
+            <span className="login-brand-panel__feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="3" y="4" width="18" height="17" rx="2" />
+                <path d="M16 2v4" />
+                <path d="M8 2v4" />
+                <path d="M3 10h18" />
+                <path d="m9.5 15.5 1.8 1.8 3.7-3.8" />
+              </svg>
+            </span>
+            <span>Station care, right on schedule</span>
+          </li>
+        </ul>
+      </div>
+
+      <p className="login-brand-panel__footer">Hydrop Deepo · Water Refilling Station Management System</p>
+    </section>
+  );
+}
+
 export function LoginPage({ notice, noticeId }: { notice?: string; noticeId?: number }) {
   const { login, clearNotice } = useAuth();
   const [username, setUsername] = useState("");
@@ -37,6 +99,11 @@ export function LoginPage({ notice, noticeId }: { notice?: string; noticeId?: nu
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<LoginErrorState | null>(null);
   const [busy, setBusy] = useState(false);
+  const [forgotOpen, setForgotOpen] = useState(false);
+
+  if (forgotOpen) {
+    return <ForgotPasswordPage onBackToLogin={() => setForgotOpen(false)} />;
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -66,62 +133,7 @@ export function LoginPage({ notice, noticeId }: { notice?: string; noticeId?: nu
 
   return (
     <main className="login-page">
-      <section className="login-brand-panel" aria-label="Station overview">
-        <div className="login-brand-panel__brand">
-          <span className="login-brand-panel__name">Hydrop Deepo</span>
-          <span className="login-brand-panel__tag">WATER REFILLING STATION</span>
-        </div>
-
-        <div className="login-brand-panel__body">
-          <h2 className="login-brand-panel__headline">
-            Fresh water.{" "}
-            <br />
-            Smooth operations.
-          </h2>
-          <p className="login-brand-panel__lead">
-            Your everyday workspace for refills, sales insights, and station activities.
-          </p>
-
-          <ul className="login-brand-panel__features">
-            <li>
-              <span className="login-brand-panel__feature-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  <circle cx="8" cy="20" r="1.5" />
-                  <circle cx="18" cy="20" r="1.5" />
-                  <path d="M2.5 4h2.6l2.3 10.6a1.5 1.5 0 0 0 1.5 1.2h8.9a1.5 1.5 0 0 0 1.4-1.1l1.6-6.7H6.1" />
-                </svg>
-              </span>
-              <span>Simple, cash-only checkout</span>
-            </li>
-            <li>
-              <span className="login-brand-panel__feature-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M4 20h16" />
-                  <path d="M7 20v-6" />
-                  <path d="M12 20V10" />
-                  <path d="M17 20V6" />
-                  <path d="m4 11 5-4 4 2 7-5" />
-                </svg>
-              </span>
-              <span>A clearer view of every sale</span>
-            </li>
-            <li>
-              <span className="login-brand-panel__feature-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="3" y="4" width="18" height="17" rx="2" />
-                  <path d="M16 2v4" />
-                  <path d="M8 2v4" />
-                  <path d="M3 10h18" />
-                  <path d="m9.5 15.5 1.8 1.8 3.7-3.8" />
-                </svg>
-              </span>
-              <span>Station care, right on schedule</span>
-            </li>
-          </ul>
-        </div>
-
-        <p className="login-brand-panel__footer">Hydrop Deepo · Water Refilling Station Management System</p>
-      </section>
+      <LoginBrandPanel />
 
       <section className="login-form-panel">
         <form className="login-form" onSubmit={submit} noValidate>
@@ -247,6 +259,20 @@ export function LoginPage({ notice, noticeId }: { notice?: string; noticeId?: nu
               </svg>
             </span>
             <span>{busy ? "Signing in…" : "Login"}</span>
+          </button>
+
+          <button
+            type="button"
+            className="login-forgot-link"
+            disabled={busy}
+            onClick={() => {
+              setPassword("");
+              setShowPassword(false);
+              setError(null);
+              setForgotOpen(true);
+            }}
+          >
+            Forgot password?
           </button>
 
           <p className="login-meta-note">

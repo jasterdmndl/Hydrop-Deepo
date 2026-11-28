@@ -10,6 +10,12 @@ export interface SessionUser {
   username: string;
   role: Role;
   mustChangePassword: boolean;
+  needsRecoveryCodeSetup: boolean;
+}
+
+export interface RecoveryCodePayload {
+  code: string;
+  setupId: string;
 }
 
 interface SessionTiming {
@@ -39,6 +45,8 @@ interface AuthContextValue {
   clearNotice(): void;
   login(username: string, password: string): Promise<void>;
   changePassword(currentPassword: string, newPassword: string): Promise<void>;
+  issueRecoveryCode(): Promise<RecoveryCodePayload>;
+  confirmRecoveryCode(setupId: string): Promise<void>;
   logout(): Promise<void>;
   continueWorking(): Promise<void>;
   /** Re-reads the session without counting as active use. */
@@ -161,6 +169,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await api<{ session: SessionTiming }>("/api/auth/activity", { method: "POST" });
   }, []);
 
+  const issueRecoveryCode = useCallback(async () => {
+    return api<RecoveryCodePayload>("/api/auth/recovery-code", { method: "POST" });
+  }, []);
+
+  const confirmRecoveryCode = useCallback(
+    async (setupId: string) => {
+      const data = await api<SessionResponse>("/api/auth/recovery-code/confirm", {
+        method: "POST",
+        body: { setupId },
+      });
+      advanceAuthGeneration();
+      sessionEpochRef.current += 1;
+      accept(data);
+      navigate("/", { replace: true });
+    },
+    [accept, navigate],
+  );
+
   // Active use on screen (taps, typing) resets the idle timer via a throttled heartbeat.
   const signedIn = state.status === "signed-in";
   useEffect(() => {
@@ -230,6 +256,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         accept(data);
         navigate("/", { replace: true });
       },
+      issueRecoveryCode,
+      confirmRecoveryCode,
       async logout() {
         setLoggingOut(true);
         setLogoutError(null);
@@ -248,7 +276,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       },
     }),
-    [state, clockOffset, logoutError, loggingOut, clearLogoutError, clearNotice, refreshSession, continueWorking, accept, signOutLocally, navigate],
+    [
+      state,
+      clockOffset,
+      logoutError,
+      loggingOut,
+      clearLogoutError,
+      clearNotice,
+      refreshSession,
+      continueWorking,
+      issueRecoveryCode,
+      confirmRecoveryCode,
+      accept,
+      signOutLocally,
+      navigate,
+    ],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

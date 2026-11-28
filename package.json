@@ -16,6 +16,7 @@
     "migrate": "npm run migrate -w server",
     "rollback:employee-role": "npm run rollback:employee-role -w server",
     "provision": "npm run provision -w server --",
+    "recover:owner": "npm run recover:owner -w server --",
     "typecheck": "npm run typecheck -w server && npm run typecheck -w web",
     "test": "npm run test -w server && npm run test -w web",
     "build": "npm run build -w web && npm run build -w server",
