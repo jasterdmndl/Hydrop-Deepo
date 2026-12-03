@@ -98,7 +98,7 @@ export const CONTAINER_PACKAGE_DEFINITIONS: readonly ContainerPackageDefinition[
     packageCode: "ROUND_EMPTY",
     shape: "ROUND",
     name: "Empty Round Container",
-    description: "Includes gripo, divider, and cap · Empty",
+    description: "Round cover included",
     waterType: null,
     unitVolumeMl: 0,
     unitVolumeLiters: 0,
@@ -108,7 +108,7 @@ export const CONTAINER_PACKAGE_DEFINITIONS: readonly ContainerPackageDefinition[
     packageCode: "ROUND_PURIFIED",
     shape: "ROUND",
     name: "Round Container (Purified · 25 L)",
-    description: "Includes 25 L Purified water, gripo, divider, and cap",
+    description: "Includes 25 L Purified water",
     waterType: "PURIFIED",
     unitVolumeMl: 25000,
     unitVolumeLiters: 25,
@@ -118,7 +118,7 @@ export const CONTAINER_PACKAGE_DEFINITIONS: readonly ContainerPackageDefinition[
     packageCode: "ROUND_ALKALINE",
     shape: "ROUND",
     name: "Round Container (Alkaline · 25 L)",
-    description: "Includes 25 L Alkaline water, gripo, divider, and cap",
+    description: "Includes 25 L Alkaline water",
     waterType: "ALKALINE",
     unitVolumeMl: 25000,
     unitVolumeLiters: 25,
@@ -132,7 +132,7 @@ export const CONTAINER_PACKAGE_DEFINITIONS: readonly ContainerPackageDefinition[
     waterType: null,
     unitVolumeMl: 0,
     unitVolumeLiters: 0,
-    unitPriceCentavos: 20000,
+    unitPriceCentavos: 17500,
   },
   {
     packageCode: "SLIM_PURIFIED",
@@ -193,28 +193,28 @@ export interface PosMerchandiseItem {
 
 export type CartItemInput =
   | {
-      kind: "STANDARD";
-      waterType: WaterType;
-      quantity: number;
-    }
+    kind: "STANDARD";
+    waterType: WaterType;
+    quantity: number;
+  }
   | {
-      kind: "CUSTOM";
-      waterType: WaterType;
-      unitVolumeLiters: number;
-      unitPriceCentavos: number;
-      quantity: number;
-    }
+    kind: "CUSTOM";
+    waterType: WaterType;
+    unitVolumeLiters: number;
+    unitPriceCentavos: number;
+    quantity: number;
+  }
   | {
-      kind: "MERCHANDISE";
-      productId: string;
-      quantity: number;
-    }
+    kind: "MERCHANDISE";
+    productId: string;
+    quantity: number;
+  }
   | {
-      kind: "CONTAINER_PACKAGE";
-      packageCode: ContainerPackageCode;
-      includedGripo?: IncludedGripoType;
-      quantity: number;
-    };
+    kind: "CONTAINER_PACKAGE";
+    packageCode: ContainerPackageCode;
+    includedGripo?: IncludedGripoType;
+    quantity: number;
+  };
 
 /** Confirm/retry items may omit includedGripo when matching a legacy pre-0010 quote or DEC-119 Round package. */
 export type ConfirmCartItemInput = CartItemInput;
