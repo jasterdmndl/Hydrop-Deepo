@@ -1,8 +1,11 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createApp } from "../src/app.js";
+import { createPgliteDatabase } from "../src/db/database.js";
+import { MIGRATIONS_DIR, runMigrations } from "../src/db/migrate.js";
 import { ManualClock } from "../src/shared/clock.js";
 import { activatedAccount, createTestContext, signIn, type SignedIn, type TestContext } from "./helpers.js";
 
@@ -68,6 +71,19 @@ async function patchCompletion(
 ) {
   return request(ctx.app)
     .patch(`/api/calendar/activities/${encodeURIComponent(reference)}/completion`)
+    .set("Cookie", actor.cookie)
+    .set("X-CSRF-Token", actor.csrfToken)
+    .send(payload);
+}
+
+async function undoCompletion(
+  ctx: TestContext,
+  actor: SignedIn,
+  reference: string,
+  payload: Record<string, unknown>,
+) {
+  return request(ctx.app)
+    .post(`/api/calendar/activities/${encodeURIComponent(reference)}/completion/undo`)
     .set("Cookie", actor.cookie)
     .set("X-CSRF-Token", actor.csrfToken)
     .send(payload);
@@ -2533,6 +2549,837 @@ describe("Activity Calendar records and API", () => {
         [ref],
       );
       expect(Number(rows[0]!.count)).toBe(1);
+    });
+  });
+
+  describe("DEC-121 Undo completion (CAL-001)", () => {
+    it("supports complete -> correct -> undo -> complete again across months and preserves both completion histories across reload", async () => {
+      const mCtx = await createTestContext({ clock: new ManualClock("2026-10-22T09:00:00+08:00") });
+      try {
+        let mOwner = await activatedAccount(mCtx, "owner1", "OWNER");
+        let mEmp = await activatedAccount(mCtx, "emp1", "EMPLOYEE");
+
+        const created = await scheduleActivity(mCtx, mOwner, {
+          requestKey: "dec121-lifecycle-seed",
+          name: "Backwash sand filter",
+          scheduledDate: "2026-10-21",
+          scheduledTime: "10:00",
+          scheduleNotes: "Check pressure gauge.",
+        });
+        expect(created.status).toBe(201);
+        const ref = created.body.reference as string;
+
+        // 1. Complete in October
+        const comp1 = await completeActivity(mCtx, mOwner, ref, {
+          expectedVersion: 1,
+          completedDate: "2026-10-21",
+          completedTime: "10:15",
+          completionNotes: "Initial completion note.",
+          confirmed: true,
+        });
+        expect(comp1.status).toBe(200);
+        expect(comp1.body.version).toBe(2);
+        const c1Id = comp1.body.completion.id as string;
+        expect(c1Id).toBeTruthy();
+
+        // 2. Correct the first completion
+        const corr1 = await patchCompletion(mCtx, mOwner, ref, {
+          requestKey: "dec121-corr-1",
+          expectedVersion: 2,
+          completionId: c1Id,
+          completedDate: "2026-10-21",
+          completedTime: "10:30",
+          completionNotes: "Corrected initial note.",
+          reason: "Finished 15 minutes later",
+          confirmed: true,
+        });
+        expect(corr1.status).toBe(200);
+        expect(corr1.body.version).toBe(3);
+        expect(corr1.body.completion.corrections).toHaveLength(1);
+
+        // Advance to November and undo the October completion
+        mCtx.clock.set("2026-11-02T09:00:00+08:00");
+        mOwner = await reauth(mCtx, "owner1", mOwner);
+        mEmp = await reauth(mCtx, "emp1", mEmp);
+
+        // 3. Undo completion
+        const undone = await undoCompletion(mCtx, mOwner, ref, {
+          requestKey: "dec121-undo-1",
+          expectedVersion: 3,
+          completionId: c1Id,
+          reason: "Logged on the wrong tank",
+          confirmed: true,
+        });
+        expect(undone.status).toBe(200);
+        expect(undone.body.replayed).toBe(false);
+        expect(undone.body.version).toBe(4);
+        expect(undone.body.status).toBe("OVERDUE");
+        expect(undone.body.completion).toBeNull();
+        expect(undone.body.completionHistory).toHaveLength(1);
+        expect(undone.body.completionHistory[0]).toMatchObject({
+          id: c1Id,
+          status: "UNDONE",
+          completionNotes: "Corrected initial note.",
+          originalCompletionNotes: "Initial completion note.",
+          undone: {
+            reason: "Logged on the wrong tank",
+            undoneBy: "owner1",
+          },
+        });
+        expect(undone.body.completionHistory[0].corrections).toHaveLength(1);
+
+        // 4. Complete again in November
+        const comp2 = await completeActivity(mCtx, mOwner, ref, {
+          expectedVersion: 4,
+          completedDate: "2026-11-02",
+          completedTime: "08:45",
+          completionNotes: "Actually completed today.",
+          confirmed: true,
+        });
+        expect(comp2.status).toBe(200);
+        expect(comp2.body.version).toBe(5);
+        expect(comp2.body.status).toBe("COMPLETED");
+        const c2Id = comp2.body.completion.id as string;
+        expect(c2Id).not.toBe(c1Id);
+        expect(comp2.body.completion.corrections).toHaveLength(0);
+        expect(comp2.body.completion.undone).toBeNull();
+        expect(comp2.body.completionHistory).toHaveLength(2);
+
+        // Reload detail and both month views as Employee
+        const detail = await request(mCtx.app).get(`/api/calendar/activities/${ref}`).set("Cookie", mEmp.cookie);
+        expect(detail.status).toBe(200);
+        expect(detail.body.status).toBe("COMPLETED");
+        expect(detail.body.completion.id).toBe(c2Id);
+        expect(detail.body.completion.corrections).toHaveLength(0);
+        expect(detail.body.completionHistory).toHaveLength(2);
+        expect(detail.body.completionHistory[0].id).toBe(c1Id);
+        expect(detail.body.completionHistory[0].status).toBe("UNDONE");
+        expect(detail.body.completionHistory[0].corrections).toHaveLength(1);
+        expect(detail.body.completionHistory[0].undone.reason).toBe("Logged on the wrong tank");
+        expect(detail.body.completionHistory[1].id).toBe(c2Id);
+        expect(detail.body.completionHistory[1].status).toBe("ACTIVE");
+        expect(detail.body.completionHistory[1].corrections).toHaveLength(0);
+
+        const octHist = await request(mCtx.app)
+          .get("/api/calendar/activities?month=2026-10")
+          .set("Cookie", mEmp.cookie);
+        expect(octHist.status).toBe(200);
+        expect(octHist.body.completedActivities).toHaveLength(1);
+        expect(octHist.body.completedActivities[0].completion.id).toBe(c1Id);
+        expect(octHist.body.completedActivities[0].completion.status).toBe("UNDONE");
+        expect(octHist.body.completedActivities[0].completion.corrections).toHaveLength(1);
+        expect(octHist.body.completedActivities[0].completion.undone).toMatchObject({
+          reason: "Logged on the wrong tank",
+          undoneBy: "owner1",
+        });
+
+        const novHist = await request(mCtx.app)
+          .get("/api/calendar/activities?month=2026-11")
+          .set("Cookie", mEmp.cookie);
+        expect(novHist.status).toBe(200);
+        expect(novHist.body.completedActivities).toHaveLength(1);
+        expect(novHist.body.completedActivities[0].completion.id).toBe(c2Id);
+        expect(novHist.body.completedActivities[0].completion.status).toBe("ACTIVE");
+        expect(novHist.body.completedActivities[0].completion.corrections).toHaveLength(0);
+        expect(novHist.body.completedActivities[0].completion.undone).toBeNull();
+      } finally {
+        await mCtx.close();
+      }
+    });
+
+    it("reopens a single series occurrence as Scheduled or Overdue, restores reminders and Dashboard overdue count, preserves reschedules, and leaves Inventory untouched", async () => {
+      // Seed Round inventory opening stock to assert Calendar undo has zero stock effect.
+      const invSeed = await request(ctx.app)
+        .post("/api/inventory/items/ROUND/opening-stock")
+        .set("Cookie", owner.cookie)
+        .set("X-CSRF-Token", owner.csrfToken)
+        .send({ quantity: 10 });
+      expect(invSeed.status).toBe(201);
+
+      // Weekly Tank cleaning on Friday 2026-11-13 and next Friday 2026-11-20 (base clock is 2026-11-09 09:00)
+      const series = await scheduleActivity(ctx, owner, {
+        requestKey: "dec121-weekly-tank",
+        name: "Tank cleaning",
+        scheduledDate: "2026-11-13",
+        scheduledTime: "10:00",
+        recurrence: "WEEKLY",
+        endDate: "2026-11-20",
+      });
+      expect(series.status).toBe(201);
+      const [fri1Ref, fri2Ref] = series.body.activities.map((a: { reference: string }) => a.reference) as [
+        string,
+        string,
+      ];
+
+      // Reschedule first Friday to 14:00 before completing both
+      const moved = await patchActivity(ctx, owner, fri1Ref, {
+        requestKey: "dec121-move-fri1",
+        expectedVersion: 1,
+        scope: "THIS_OCCURRENCE",
+        scheduledDate: "2026-11-13",
+        scheduledTime: "14:00",
+      });
+      expect(moved.status).toBe(200);
+
+      const compFri1 = await completeActivity(ctx, owner, fri1Ref, {
+        expectedVersion: 2,
+        completedDate: "2026-11-09",
+        completedTime: "08:30",
+        completionNotes: "Early record by mistake.",
+        confirmed: true,
+      });
+      expect(compFri1.status).toBe(200);
+
+      const compFri2 = await completeActivity(ctx, owner, fri2Ref, {
+        expectedVersion: 1,
+        completedDate: "2026-11-09",
+        completedTime: "08:40",
+        completionNotes: "Second Friday prepped.",
+        confirmed: true,
+      });
+      expect(compFri2.status).toBe(200);
+
+      // Undo first Friday while still before 2026-11-13 14:00 -> reopens as SCHEDULED on revised 14:00 schedule
+      const undoFuture = await undoCompletion(ctx, owner, fri1Ref, {
+        requestKey: "dec121-undo-fri1",
+        expectedVersion: 3,
+        completionId: compFri1.body.completion.id,
+        reason: "Not cleaned yet",
+        confirmed: true,
+      });
+      expect(undoFuture.status).toBe(200);
+      expect(undoFuture.body.status).toBe("SCHEDULED");
+      expect(undoFuture.body.scheduledTime).toBe("14:00");
+      expect(undoFuture.body.scheduleHistory).toHaveLength(1);
+
+      const remFuture = await request(ctx.app).get("/api/calendar/reminders").set("Cookie", cashier.cookie);
+      expect(remFuture.status).toBe(200);
+      expect(remFuture.body.items.map((i: { reference: string; status: string }) => [i.reference, i.status])).toEqual([
+        [fri1Ref, "UPCOMING"],
+      ]);
+
+      // Sibling next Friday stays COMPLETED
+      const fri2Detail = await request(ctx.app).get(`/api/calendar/activities/${fri2Ref}`).set("Cookie", cashier.cookie);
+      expect(fri2Detail.status).toBe(200);
+      expect(fri2Detail.body.status).toBe("COMPLETED");
+
+      // Re-complete first Friday, advance past 2026-11-13 14:00, then undo -> reopens as OVERDUE
+      const recompFri1 = await completeActivity(ctx, owner, fri1Ref, {
+        expectedVersion: 4,
+        completedDate: "2026-11-09",
+        completedTime: "08:50",
+        completionNotes: "Second attempt.",
+        confirmed: true,
+      });
+      expect(recompFri1.status).toBe(200);
+
+      ctx.clock.set("2026-11-14T10:00:00+08:00");
+      owner = await reauth(ctx, "owner1", owner);
+      cashier = await reauth(ctx, "cashier1", cashier);
+
+      const undoPastDue = await undoCompletion(ctx, owner, fri1Ref, {
+        requestKey: "dec121-undo-fri1-overdue",
+        expectedVersion: 5,
+        completionId: recompFri1.body.completion.id,
+        reason: "Still needs sanitization",
+        confirmed: true,
+      });
+      expect(undoPastDue.status).toBe(200);
+      expect(undoPastDue.body.status).toBe("OVERDUE");
+
+      const remOverdue = await request(ctx.app).get("/api/calendar/reminders").set("Cookie", cashier.cookie);
+      expect(remOverdue.status).toBe(200);
+      expect(remOverdue.body.overdueCount).toBe(1);
+      expect(remOverdue.body.items[0]).toMatchObject({ reference: fri1Ref, status: "OVERDUE" });
+
+      const dashRes = await request(ctx.app).get("/api/dashboard/sales?period=TODAY").set("Cookie", owner.cookie);
+      expect(dashRes.status).toBe(200);
+      expect(dashRes.body.recommendations.some((r: any) => r.type === "OVERDUE_ACTIVITIES")).toBe(true);
+
+      // Verify Inventory stock unchanged
+      const invRes = await request(ctx.app).get("/api/inventory/items").set("Cookie", owner.cookie);
+      expect(invRes.status).toBe(200);
+      const roundItem = (invRes.body.items as Array<{ shape: string | null; currentQuantity: number }>).find(
+        (i) => i.shape === "ROUND",
+      );
+      expect(roundItem?.currentQuantity).toBe(10);
+    });
+
+    it("enforces Owner-only access, validation, idempotent replay, stale correction, and stale undo retry after fresh completion", async () => {
+      const created = await scheduleActivity(ctx, owner, {
+        requestKey: "dec121-guards-seed",
+        name: "Ozone check",
+        scheduledDate: "2026-11-10",
+        scheduledTime: "10:00",
+      });
+      const ref = created.body.reference as string;
+
+      const comp1 = await completeActivity(ctx, owner, ref, {
+        expectedVersion: 1,
+        completedDate: "2026-11-09",
+        completedTime: "08:30",
+        completionNotes: "First completion.",
+        confirmed: true,
+      });
+      const c1Id = comp1.body.completion.id as string;
+
+      // Blank reason & missing confirmation rejected
+      const blankReason = await undoCompletion(ctx, owner, ref, {
+        requestKey: "dec121-blank-reason",
+        expectedVersion: 2,
+        completionId: c1Id,
+        reason: "   ",
+        confirmed: true,
+      });
+      expect(blankReason.status).toBe(400);
+
+      const unconfirmed = await undoCompletion(ctx, owner, ref, {
+        requestKey: "dec121-no-confirm",
+        expectedVersion: 2,
+        completionId: c1Id,
+        reason: "Valid reason",
+        confirmed: false,
+      });
+      expect(unconfirmed.status).toBe(400);
+
+      // Employee denied 403
+      const empUndo = await undoCompletion(ctx, cashier, ref, {
+        requestKey: "dec121-emp-undo",
+        expectedVersion: 2,
+        completionId: c1Id,
+        reason: "Should fail",
+        confirmed: true,
+      });
+      expect(empUndo.status).toBe(403);
+
+      // Valid undo
+      const undo1 = await undoCompletion(ctx, owner, ref, {
+        requestKey: "dec121-undo-key-1",
+        expectedVersion: 2,
+        completionId: c1Id,
+        reason: "Recorded early by mistake",
+        confirmed: true,
+      });
+      expect(undo1.status).toBe(200);
+      expect(undo1.body.version).toBe(3);
+
+      // Duplicate submit with same requestKey replays cleanly
+      const replayUndo1 = await undoCompletion(ctx, owner, ref, {
+        requestKey: "dec121-undo-key-1",
+        expectedVersion: 2,
+        completionId: c1Id,
+        reason: "Recorded early by mistake",
+        confirmed: true,
+      });
+      expect(replayUndo1.status).toBe(200);
+      expect(replayUndo1.body.replayed).toBe(true);
+      expect(replayUndo1.body.version).toBe(3);
+
+      // Reusing same requestKey with different reason fails with 409 REQUEST_KEY_CONFLICT
+      const conflictKey = await undoCompletion(ctx, owner, ref, {
+        requestKey: "dec121-undo-key-1",
+        expectedVersion: 2,
+        completionId: c1Id,
+        reason: "Different reason",
+        confirmed: true,
+      });
+      expect(conflictKey.status).toBe(409);
+      expect(conflictKey.body.error.code).toBe("REQUEST_KEY_CONFLICT");
+
+      // Stale correction while undone fails with 409 ACTIVITY_NOT_COMPLETED
+      const staleCorrWhileUndone = await patchCompletion(ctx, owner, ref, {
+        requestKey: "dec121-stale-corr-undone",
+        expectedVersion: 2,
+        completionId: c1Id,
+        completedDate: "2026-11-09",
+        completedTime: "08:35",
+        completionNotes: "Should not apply",
+        reason: "Stale edit",
+        confirmed: true,
+      });
+      expect(staleCorrWhileUndone.status).toBe(409);
+      expect(staleCorrWhileUndone.body.error.code).toBe("ACTIVITY_NOT_COMPLETED");
+
+      // Fresh completion c2
+      const comp2 = await completeActivity(ctx, owner, ref, {
+        expectedVersion: 3,
+        completedDate: "2026-11-09",
+        completedTime: "08:55",
+        completionNotes: "Fresh completion.",
+        confirmed: true,
+      });
+      expect(comp2.status).toBe(200);
+      expect(comp2.body.version).toBe(4);
+      const c2Id = comp2.body.completion.id as string;
+
+      // Stale correction targeting c1 or old version fails with 409 STALE_ACTIVITY
+      const staleCorrAfterFresh = await patchCompletion(ctx, owner, ref, {
+        requestKey: "dec121-stale-corr-fresh",
+        expectedVersion: 2,
+        completionId: c1Id,
+        completedDate: "2026-11-09",
+        completedTime: "08:35",
+        completionNotes: "Should not overwrite c2",
+        reason: "Stale tab",
+        confirmed: true,
+      });
+      expect(staleCorrAfterFresh.status).toBe(409);
+      expect(staleCorrAfterFresh.body.error.code).toBe("STALE_ACTIVITY");
+
+      // Retrying old undo with a new requestKey targeting c1 fails with 409 STALE_ACTIVITY and leaves c2 active
+      const staleUndoNewKey = await undoCompletion(ctx, owner, ref, {
+        requestKey: "dec121-undo-stale-new-key",
+        expectedVersion: 2,
+        completionId: c1Id,
+        reason: "Stale undo retry",
+        confirmed: true,
+      });
+      expect(staleUndoNewKey.status).toBe(409);
+      expect(staleUndoNewKey.body.error.code).toBe("STALE_ACTIVITY");
+
+      // Retrying old undo with its original requestKey replays safely without touching c2
+      const replayOldUndoAfterFresh = await undoCompletion(ctx, owner, ref, {
+        requestKey: "dec121-undo-key-1",
+        expectedVersion: 2,
+        completionId: c1Id,
+        reason: "Recorded early by mistake",
+        confirmed: true,
+      });
+      expect(replayOldUndoAfterFresh.status).toBe(200);
+      expect(replayOldUndoAfterFresh.body.replayed).toBe(true);
+      expect(replayOldUndoAfterFresh.body.status).toBe("COMPLETED");
+      expect(replayOldUndoAfterFresh.body.completion.id).toBe(c2Id);
+      expect(replayOldUndoAfterFresh.body.completion.undone).toBeNull();
+    });
+
+    it("upgrades a pre-0026 database preserving existing completions and corrections, backfilling completion_id, and supporting undo + re-completion", async () => {
+      const upgradeDb = await createPgliteDatabase();
+      try {
+        await upgradeDb.exec(`
+          CREATE TABLE IF NOT EXISTS schema_migrations (
+            name text PRIMARY KEY,
+            applied_at timestamptz NOT NULL DEFAULT now()
+          );
+        `);
+        const pre0026Files = (await readdir(MIGRATIONS_DIR))
+          .filter((f) => /^\d{4}_.+\.sql$/.test(f) && Number(f.slice(0, 4)) < 26)
+          .sort();
+        for (const file of pre0026Files) {
+          const sql = await readFile(path.join(MIGRATIONS_DIR, file), "utf8");
+          await upgradeDb.exec(sql);
+          await upgradeDb.query("INSERT INTO schema_migrations (name) VALUES ($1)", [file]);
+        }
+
+        const clock = new ManualClock("2026-11-10T10:00:00+08:00");
+        const upgradeApp = createApp({ db: upgradeDb, clock });
+        const upgCtx: TestContext = { db: upgradeDb, clock, app: upgradeApp, close: () => upgradeDb.close() };
+        const upgOwner = await activatedAccount(upgCtx, "upgowner", "OWNER");
+        const { rows: userRows } = await upgradeDb.query<{ id: string }>(
+          `SELECT id FROM app_users WHERE username = 'upgowner'`,
+        );
+        const ownerId = userRows[0]!.id;
+
+        // Seed a legacy completion + correction in pre-0026 schema
+        const { rows: occRows } = await upgradeDb.query<{ id: string }>(
+          `INSERT INTO calendar_occurrences
+             (reference, version, request_key, name, scheduled_at, schedule_notes, original_name, original_scheduled_at, original_schedule_notes, created_by_user_id, created_at)
+           VALUES ('ACT-1110-01', 3, 'legacy-req-1', 'Legacy tank clean', '2026-11-10T09:00:00+08:00', NULL, 'Legacy tank clean', '2026-11-10T09:00:00+08:00', NULL, $1, '2026-11-09T09:00:00+08:00')
+           RETURNING id`,
+          [ownerId],
+        );
+        const occId = occRows[0]!.id;
+        const { rows: compRows } = await upgradeDb.query<{ id: string }>(
+          `INSERT INTO calendar_completions
+             (occurrence_id, actual_completed_at, completion_notes, original_actual_completed_at, original_completion_notes, recorded_by_user_id, recorded_at)
+           VALUES ($1, '2026-11-10T09:30:00+08:00', 'Corrected legacy note', '2026-11-10T09:15:00+08:00', 'Original legacy note', $2, '2026-11-10T09:20:00+08:00')
+           RETURNING id`,
+          [occId, ownerId],
+        );
+        const legacyCompId = compRows[0]!.id;
+        await upgradeDb.query(
+          `INSERT INTO calendar_completion_corrections
+             (occurrence_id, resulting_version, request_key, previous_actual_completed_at, new_actual_completed_at, previous_completion_notes, new_completion_notes, reason, corrected_by_user_id, corrected_at)
+           VALUES ($1, 3, 'legacy-corr-1', '2026-11-10T09:15:00+08:00', '2026-11-10T09:30:00+08:00', 'Original legacy note', 'Corrected legacy note', 'Time adjustment', $2, '2026-11-10T09:35:00+08:00')`,
+          [occId, ownerId],
+        );
+
+        // Apply migration 0026
+        const newlyApplied = await runMigrations(upgradeDb);
+        expect(newlyApplied).toEqual(["0026_calendar_undo_completion.sql"]);
+
+        const { rows: backfilled } = await upgradeDb.query<{ completion_id: string }>(
+          `SELECT completion_id FROM calendar_completion_corrections WHERE occurrence_id = $1`,
+          [occId],
+        );
+        expect(backfilled[0]!.completion_id).toBe(legacyCompId);
+
+        // Undo the migrated completion and complete again
+        const undoRes = await request(upgradeApp)
+          .post("/api/calendar/activities/ACT-1110-01/completion/undo")
+          .set("Cookie", upgOwner.cookie)
+          .set("X-CSRF-Token", upgOwner.csrfToken)
+          .send({
+            requestKey: "upg-undo-1",
+            expectedVersion: 3,
+            completionId: legacyCompId,
+            reason: "Needs redo",
+            confirmed: true,
+          });
+        expect(undoRes.status).toBe(200);
+        expect(undoRes.body.status).toBe("OVERDUE");
+        expect(undoRes.body.completionHistory).toHaveLength(1);
+        expect(undoRes.body.completionHistory[0].corrections).toHaveLength(1);
+
+        const recompRes = await request(upgradeApp)
+          .post("/api/calendar/activities/ACT-1110-01/completion")
+          .set("Cookie", upgOwner.cookie)
+          .set("X-CSRF-Token", upgOwner.csrfToken)
+          .send({
+            expectedVersion: 4,
+            completedDate: "2026-11-10",
+            completedTime: "09:55",
+            completionNotes: "Re-completed after upgrade.",
+            confirmed: true,
+          });
+        expect(recompRes.status).toBe(200);
+        expect(recompRes.body.completionHistory).toHaveLength(2);
+        expect(recompRes.body.completion.id).not.toBe(legacyCompId);
+        expect(recompRes.body.completion.corrections).toHaveLength(0);
+      } finally {
+        await upgradeDb.close();
+      }
+    });
+
+    it("Finding 1: keeps reopened activity Scheduled/Overdue when an old completion request arrives after Undo, while allowing deliberate re-completion", async () => {
+      const created = await scheduleActivity(ctx, owner, {
+        requestKey: "f1-seed",
+        name: "Filter rinse",
+        scheduledDate: "2026-11-12",
+        scheduledTime: "10:00",
+      });
+      expect(created.status).toBe(201);
+      const ref = created.body.reference as string;
+
+      // Complete with requestKey
+      const comp1 = await completeActivity(ctx, owner, ref, {
+        requestKey: "f1-comp-key-1",
+        expectedVersion: 1,
+        completedDate: "2026-11-09",
+        completedTime: "08:30",
+        completionNotes: "Old completion request",
+        confirmed: true,
+      });
+      expect(comp1.status).toBe(200);
+      const c1Id = comp1.body.completion.id as string;
+
+      // Undo completion -> activity reopens as SCHEDULED
+      const undone = await undoCompletion(ctx, owner, ref, {
+        requestKey: "f1-undo-key-1",
+        expectedVersion: 2,
+        completionId: c1Id,
+        reason: "Not finished yet",
+        confirmed: true,
+      });
+      expect(undone.status).toBe(200);
+      expect(undone.body.status).toBe("SCHEDULED");
+
+      // Replayed old completion with same requestKey must NOT re-complete the activity
+      const replayOldComp = await completeActivity(ctx, owner, ref, {
+        requestKey: "f1-comp-key-1",
+        expectedVersion: 1,
+        completedDate: "2026-11-09",
+        completedTime: "08:30",
+        completionNotes: "Old completion request",
+        confirmed: true,
+      });
+      expect(replayOldComp.status).toBe(200);
+      expect(replayOldComp.body.replayed).toBe(true);
+      expect(replayOldComp.body.status).toBe("SCHEDULED");
+      expect(replayOldComp.body.completion).toBeNull();
+
+      // Legacy unversioned/no-key completion arriving after Undo must be rejected (409 STALE_ACTIVITY)
+      const legacyNoVersion = await completeActivity(ctx, owner, ref, {
+        completedDate: "2026-11-09",
+        completedTime: "08:35",
+        completionNotes: "Late unversioned completion",
+        confirmed: true,
+      });
+      expect(legacyNoVersion.status).toBe(409);
+      expect(legacyNoVersion.body.error.code).toBe("STALE_ACTIVITY");
+
+      // Activity stays SCHEDULED
+      const afterStale = await request(ctx.app).get(`/api/calendar/activities/${ref}`).set("Cookie", owner.cookie);
+      expect(afterStale.body.status).toBe("SCHEDULED");
+      expect(afterStale.body.completion).toBeNull();
+
+      // Deliberate new completion with current expectedVersion + fresh requestKey succeeds
+      const deliberateComp = await completeActivity(ctx, owner, ref, {
+        requestKey: "f1-comp-key-2",
+        expectedVersion: 3,
+        completedDate: "2026-11-09",
+        completedTime: "08:55",
+        completionNotes: "Deliberate completion after undo",
+        confirmed: true,
+      });
+      expect(deliberateComp.status).toBe(200);
+      expect(deliberateComp.body.replayed).toBe(false);
+      expect(deliberateComp.body.status).toBe("COMPLETED");
+      expect(deliberateComp.body.completion.id).not.toBe(c1Id);
+    });
+
+    it("Finding 2: keeps original completion, correction, and undo details visible to both roles when the reopened activity is later cancelled", async () => {
+      const created = await scheduleActivity(ctx, owner, {
+        requestKey: "f2-seed",
+        name: "Sanitize storage tank",
+        scheduledDate: "2026-11-12",
+        scheduledTime: "10:00",
+      });
+      const ref = created.body.reference as string;
+
+      const comp = await completeActivity(ctx, owner, ref, {
+        requestKey: "f2-comp",
+        expectedVersion: 1,
+        completedDate: "2026-11-09",
+        completedTime: "08:30",
+        completionNotes: "Initial tank note",
+        confirmed: true,
+      });
+      const c1Id = comp.body.completion.id as string;
+
+      const corr = await patchCompletion(ctx, owner, ref, {
+        requestKey: "f2-corr",
+        expectedVersion: 2,
+        completionId: c1Id,
+        completedDate: "2026-11-09",
+        completedTime: "08:40",
+        completionNotes: "Corrected tank note",
+        reason: "Adjusted time",
+        confirmed: true,
+      });
+      expect(corr.status).toBe(200);
+
+      const undoRes = await undoCompletion(ctx, owner, ref, {
+        requestKey: "f2-undo",
+        expectedVersion: 3,
+        completionId: c1Id,
+        reason: "Marked wrong tank",
+        confirmed: true,
+      });
+      expect(undoRes.status).toBe(200);
+
+      const cancelRes = await cancelActivity(ctx, owner, ref, {
+        requestKey: "f2-cancel",
+        expectedVersion: 4,
+        scope: "THIS_OCCURRENCE",
+        reason: "Tank taken offline",
+      });
+      expect(cancelRes.status).toBe(200);
+
+      // Both Owner and Employee see the undone completion in Completion History AND Cancelled details
+      for (const actor of [owner, cashier]) {
+        const monthRes = await request(ctx.app)
+          .get("/api/calendar/activities?month=2026-11")
+          .set("Cookie", actor.cookie);
+        expect(monthRes.status).toBe(200);
+        expect(monthRes.body.completedActivities).toHaveLength(1);
+        expect(monthRes.body.completedActivities[0].status).toBe("CANCELLED");
+        expect(monthRes.body.completedActivities[0].completion).toMatchObject({
+          id: c1Id,
+          status: "UNDONE",
+          originalCompletionNotes: "Initial tank note",
+          completionNotes: "Corrected tank note",
+          undone: { reason: "Marked wrong tank", undoneBy: "owner1" },
+        });
+        expect(monthRes.body.completedActivities[0].completion.corrections).toHaveLength(1);
+
+        expect(monthRes.body.cancelledActivities).toHaveLength(1);
+        expect(monthRes.body.cancelledActivities[0].completionHistory).toHaveLength(1);
+        expect(monthRes.body.cancelledActivities[0].completionHistory[0].undone).toMatchObject({
+          reason: "Marked wrong tank",
+          undoneBy: "owner1",
+        });
+
+        const detailRes = await request(ctx.app).get(`/api/calendar/activities/${ref}`).set("Cookie", actor.cookie);
+        expect(detailRes.status).toBe(200);
+        expect(detailRes.body.completionHistory).toHaveLength(1);
+        expect(detailRes.body.completionHistory[0].undone.reason).toBe("Marked wrong tank");
+      }
+    });
+
+    it("Finding 3: recognizes a pre-0026 correction retry after migration 0026 without duplicate correction or false 409 conflict", async () => {
+      const upgradeDb = await createPgliteDatabase();
+      try {
+        await upgradeDb.exec(`
+          CREATE TABLE IF NOT EXISTS schema_migrations (
+            name text PRIMARY KEY,
+            applied_at timestamptz NOT NULL DEFAULT now()
+          );
+        `);
+        const pre0026Files = (await readdir(MIGRATIONS_DIR))
+          .filter((f) => /^\d{4}_.+\.sql$/.test(f) && Number(f.slice(0, 4)) < 26)
+          .sort();
+        for (const file of pre0026Files) {
+          const sql = await readFile(path.join(MIGRATIONS_DIR, file), "utf8");
+          await upgradeDb.exec(sql);
+          await upgradeDb.query("INSERT INTO schema_migrations (name) VALUES ($1)", [file]);
+        }
+
+        const clock = new ManualClock("2026-11-10T10:00:00+08:00");
+        const upgradeApp = createApp({ db: upgradeDb, clock });
+        const upgCtx: TestContext = { db: upgradeDb, clock, app: upgradeApp, close: () => upgradeDb.close() };
+        const upgOwner = await activatedAccount(upgCtx, "f3owner", "OWNER");
+
+        // Run a pre-0026 completion + correction via SQL / pre-0026 fingerprint format
+        const { rows: userRows } = await upgradeDb.query<{ id: string }>(
+          `SELECT id FROM app_users WHERE username = 'f3owner'`,
+        );
+        const ownerId = userRows[0]!.id;
+        const { rows: occRows } = await upgradeDb.query<{ id: string }>(
+          `INSERT INTO calendar_occurrences
+             (reference, version, request_key, name, scheduled_at, schedule_notes, original_name, original_scheduled_at, original_schedule_notes, created_by_user_id, created_at)
+           VALUES ('ACT-1110-02', 3, 'f3-sched-1', 'Pre-0026 Activity', '2026-11-10T09:00:00+08:00', NULL, 'Pre-0026 Activity', '2026-11-10T09:00:00+08:00', NULL, $1, '2026-11-09T09:00:00+08:00')
+           RETURNING id`,
+          [ownerId],
+        );
+        const occId = occRows[0]!.id;
+        const { rows: compRows } = await upgradeDb.query<{ id: string }>(
+          `INSERT INTO calendar_completions
+             (occurrence_id, actual_completed_at, completion_notes, original_actual_completed_at, original_completion_notes, recorded_by_user_id, recorded_at)
+           VALUES ($1, '2026-11-10T09:30:00.000Z', 'Corrected note', '2026-11-10T09:15:00.000Z', 'Initial note', $2, '2026-11-10T09:20:00.000Z')
+           RETURNING id`,
+          [occId, ownerId],
+        );
+        const compId = compRows[0]!.id;
+        await upgradeDb.query(
+          `INSERT INTO calendar_completion_corrections
+             (occurrence_id, resulting_version, request_key, previous_actual_completed_at, new_actual_completed_at, previous_completion_notes, new_completion_notes, reason, corrected_by_user_id, corrected_at)
+           VALUES ($1, 3, 'f3-corr-key', '2026-11-10T09:15:00.000Z', '2026-11-10T09:30:00.000Z', 'Initial note', 'Corrected note', 'Typo fix', $2, '2026-11-10T09:35:00.000Z')`,
+          [occId, ownerId],
+        );
+        // Pre-0026 fingerprint did NOT include completionId
+        const legacyFingerprint = JSON.stringify({
+          targetReference: "ACT-1110-02",
+          expectedVersion: 2,
+          actualCompletedAt: new Date("2026-11-10T09:30:00+08:00").toISOString(),
+          completionNotes: "Corrected note",
+          reason: "Typo fix",
+        });
+        await upgradeDb.query(
+          `INSERT INTO calendar_mutation_requests
+             (request_key, operation, target_reference, scope, payload_fingerprint, response_status, affected_references, created_by_user_id, created_at)
+           VALUES ('f3-corr-key', 'CORRECT_COMPLETION', 'ACT-1110-02', 'THIS_OCCURRENCE', $1, 200, '["ACT-1110-02"]'::jsonb, $2, '2026-11-10T09:35:00+08:00')`,
+          [legacyFingerprint, ownerId],
+        );
+
+        await runMigrations(upgradeDb);
+
+        // Retry without completionId (exact pre-0026 payload)
+        const retryWithoutId = await request(upgradeApp)
+          .patch("/api/calendar/activities/ACT-1110-02/completion")
+          .set("Cookie", upgOwner.cookie)
+          .set("X-CSRF-Token", upgOwner.csrfToken)
+          .send({
+            requestKey: "f3-corr-key",
+            expectedVersion: 2,
+            completedDate: "2026-11-10",
+            completedTime: "09:30",
+            completionNotes: "Corrected note",
+            reason: "Typo fix",
+            confirmed: true,
+          });
+        expect(retryWithoutId.status).toBe(200);
+        expect(retryWithoutId.body.replayed).toBe(true);
+        expect(retryWithoutId.body.completion.corrections).toHaveLength(1);
+
+        // Retry with migrated completionId
+        const retryWithId = await request(upgradeApp)
+          .patch("/api/calendar/activities/ACT-1110-02/completion")
+          .set("Cookie", upgOwner.cookie)
+          .set("X-CSRF-Token", upgOwner.csrfToken)
+          .send({
+            requestKey: "f3-corr-key",
+            expectedVersion: 2,
+            completionId: compId,
+            completedDate: "2026-11-10",
+            completedTime: "09:30",
+            completionNotes: "Corrected note",
+            reason: "Typo fix",
+            confirmed: true,
+          });
+        expect(retryWithId.status).toBe(200);
+        expect(retryWithId.body.replayed).toBe(true);
+        expect(retryWithId.body.completion.corrections).toHaveLength(1);
+      } finally {
+        await upgradeDb.close();
+      }
+    });
+
+    it("Finding 5: keeps new completion active when an old Undo request races or retries after fresh completion", async () => {
+      const created = await scheduleActivity(ctx, owner, {
+        requestKey: "f5-seed",
+        name: "Membrane flush",
+        scheduledDate: "2026-11-12",
+        scheduledTime: "10:00",
+      });
+      const ref = created.body.reference as string;
+
+      const comp1 = await completeActivity(ctx, owner, ref, {
+        requestKey: "f5-comp-1",
+        expectedVersion: 1,
+        completedDate: "2026-11-09",
+        completedTime: "08:15",
+        completionNotes: "First completion",
+        confirmed: true,
+      });
+      const c1Id = comp1.body.completion.id as string;
+
+      const undo1 = await undoCompletion(ctx, owner, ref, {
+        requestKey: "f5-undo-1",
+        expectedVersion: 2,
+        completionId: c1Id,
+        reason: "First undo",
+        confirmed: true,
+      });
+      expect(undo1.status).toBe(200);
+
+      // Overlap race: fresh completion C2 vs old undo retry + stale undo targeting C1
+      const [comp2, replayOldUndo, staleUndo] = await Promise.all([
+        completeActivity(ctx, owner, ref, {
+          requestKey: "f5-comp-2",
+          expectedVersion: 3,
+          completedDate: "2026-11-09",
+          completedTime: "08:50",
+          completionNotes: "Fresh completion",
+          confirmed: true,
+        }),
+        undoCompletion(ctx, owner, ref, {
+          requestKey: "f5-undo-1",
+          expectedVersion: 2,
+          completionId: c1Id,
+          reason: "First undo",
+          confirmed: true,
+        }),
+        undoCompletion(ctx, owner, ref, {
+          requestKey: "f5-undo-stale-2",
+          expectedVersion: 2,
+          completionId: c1Id,
+          reason: "Stale undo",
+          confirmed: true,
+        }),
+      ]);
+
+      expect(comp2.status).toBe(200);
+      const c2Id = comp2.body.completion.id as string;
+      expect(c2Id).not.toBe(c1Id);
+      expect(replayOldUndo.status).toBe(200);
+      expect(replayOldUndo.body.replayed).toBe(true);
+      expect(staleUndo.status).toBe(409);
+
+      const finalDetail = await request(ctx.app).get(`/api/calendar/activities/${ref}`).set("Cookie", owner.cookie);
+      expect(finalDetail.status).toBe(200);
+      expect(finalDetail.body.status).toBe("COMPLETED");
+      expect(finalDetail.body.completion.id).toBe(c2Id);
+      expect(finalDetail.body.completion.undone).toBeNull();
     });
   });
 });

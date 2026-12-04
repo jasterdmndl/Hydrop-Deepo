@@ -8,10 +8,13 @@ import {
   type ActivitiesMonthResponse,
   type ActivityChangeView,
   type ActivityCompletionCorrectionView,
+  type ActivityCompletionView,
   type ActivityView,
   buildMonthGrid,
   createRequestTracker,
   currentManilaDateAndTime,
+  describeCompletionOutcome,
+  describeUndoOutcome,
   formatLongDate,
   formatManilaTimestamp,
   formatMonthHeading,
@@ -22,6 +25,7 @@ import {
   type MutationSaveResponse,
   reminderBadgeLabel,
   type RemindersResponse,
+  resolveCalendarSelectedActivity,
   resolveSelectedActivityForDate,
   type ScheduleSaveResponse,
   shiftMonth,
@@ -29,6 +33,7 @@ import {
 import { ManageActivityForm } from "./ManageActivityForm";
 import { RecordCompletionForm } from "./RecordCompletionForm";
 import { ScheduleActivityForm } from "./ScheduleActivityForm";
+import { UndoCompletionForm } from "./UndoCompletionForm";
 
 interface CalendarAccess {
   canView: boolean;
@@ -36,14 +41,16 @@ interface CalendarAccess {
 }
 
 type CalendarTab = "calendar" | "history" | "cancelled";
-type CalendarMode = "overview" | "schedule" | "complete" | "correct" | "edit" | "cancel";
+type CalendarMode = "overview" | "schedule" | "complete" | "correct" | "undo" | "edit" | "cancel";
 
 type BannerState =
   | { id: number; kind: "scheduled"; activity: ActivityView; count: number }
   | { id: number; kind: "edited"; activity: ActivityView; count: number }
-  | { id: number; kind: "cancelled"; activity: ActivityView; count: number }
-  | { id: number; kind: "completed"; activity: ActivityView }
-  | { id: number; kind: "corrected"; activity: ActivityView }
+  | { id: number; kind: "cancelled"; activity: ActivityView; count: number; title?: string; body?: string; isReplay?: boolean }
+  | { id: number; kind: "completed"; activity: ActivityView; title?: string; body?: string }
+  | { id: number; kind: "corrected"; activity: ActivityView; title?: string; body?: string }
+  | { id: number; kind: "undone"; activity: ActivityView; title?: string; body?: string }
+  | { id: number; kind: "reopened_replay"; activity: ActivityView; title: string; body: string }
   | null;
 
 const WEEKDAY_HEADERS = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"] as const;
@@ -132,6 +139,43 @@ function CompletionCorrectionsSection({ corrections }: { corrections: ActivityCo
   );
 }
 
+function PriorCompletionHistorySection({ completions }: { completions: ActivityCompletionView[] }) {
+  const undoneEntries = completions.filter((entry) => entry.undone !== null);
+  if (undoneEntries.length === 0) return null;
+  return (
+    <div className="detail-notes">
+      <h3>Prior completion history ({undoneEntries.length})</h3>
+      <ul className="history-timeline">
+        {undoneEntries.map((entry, index) => (
+          <li key={entry.id} className="history-timeline__item">
+            <div className="history-timeline__head">
+              <strong>Attempt #{index + 1} — Completion undone</strong>
+              <span className="muted-sm">{formatShortDateTime(entry.completedDate, entry.completedTime)}</span>
+            </div>
+            <p className="muted-sm">
+              Recorded by {entry.recordedBy} on {formatManilaTimestamp(entry.recordedAt)}
+            </p>
+            <p className="muted-sm">Notes: {entry.completionNotes}</p>
+            {entry.corrections.map((corr, corrIdx) => (
+              <p key={corr.id} className="muted-sm">
+                Correction #{corrIdx + 1}: {formatShortDateTime(corr.previousCompletedDate, corr.previousCompletedTime)}{" "}
+                → {formatShortDateTime(corr.newCompletedDate, corr.newCompletedTime)} · {corr.reason} (by{" "}
+                {corr.correctedBy})
+              </p>
+            ))}
+            {entry.undone && (
+              <p className="muted-sm">
+                Undone by {entry.undone.undoneBy} on {formatManilaTimestamp(entry.undone.undoneAt)} · Reason:{" "}
+                {entry.undone.reason}
+              </p>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function CalendarPage() {
   const user = useSignedInUser();
   const { data: modulesData } = useModulesData();
@@ -153,6 +197,7 @@ export function CalendarPage() {
 
   const [selectedDate, setSelectedDate] = useState<string>(manilaNow.date);
   const [selectedActivity, setSelectedActivity] = useState<ActivityView | null>(null);
+  const [selectedHistoryCompletionId, setSelectedHistoryCompletionId] = useState<string | null>(null);
   const [actionTarget, setActionTarget] = useState<ActivityView | null>(null);
   const [banner, setBanner] = useState<BannerState>(null);
   const [justScheduledRef, setJustScheduledRef] = useState<string | null>(null);
@@ -202,8 +247,8 @@ export function CalendarPage() {
         if (!prev) return null;
         const pool = [
           ...calRes.scheduledActivities,
-          ...histRes.completedActivities,
           ...cancRes.cancelledActivities,
+          ...histRes.completedActivities,
         ];
         return pool.find((item) => item.reference === prev.reference) ?? prev;
       });
@@ -243,16 +288,28 @@ export function CalendarPage() {
   const completedList = historyData?.completedActivities ?? [];
   const cancelledList = cancelledData?.cancelledActivities ?? [];
 
+  const calendarSelectedActivity = useMemo(
+    () => resolveCalendarSelectedActivity(selectedActivity, monthData?.scheduledActivities ?? []),
+    [selectedActivity, monthData],
+  );
+
   const activeHistoryActivity = useMemo(() => {
-    if (selectedActivity && completedList.some((item) => item.reference === selectedActivity.reference)) {
-      return selectedActivity;
+    if (selectedHistoryCompletionId) {
+      const matchById = completedList.find((item) => item.completion?.id === selectedHistoryCompletionId);
+      if (matchById) return matchById;
+    }
+    if (selectedActivity) {
+      const matchByRef = completedList.find((item) => item.reference === selectedActivity.reference);
+      if (matchByRef) return matchByRef;
     }
     return completedList[0] ?? null;
-  }, [completedList, selectedActivity]);
+  }, [completedList, selectedActivity, selectedHistoryCompletionId]);
 
   const activeCancelledActivity = useMemo(() => {
-    if (selectedActivity && cancelledList.some((item) => item.reference === selectedActivity.reference)) {
-      return selectedActivity;
+    if (selectedActivity) {
+      const match = cancelledList.find((item) => item.reference === selectedActivity.reference);
+      if (match) return match;
+      if (selectedActivity.status === "CANCELLED") return selectedActivity;
     }
     return cancelledList[0] ?? null;
   }, [cancelledList, selectedActivity]);
@@ -281,13 +338,18 @@ export function CalendarPage() {
     }
   }
 
-  async function startAction(reference: string, targetMode: Exclude<CalendarMode, "overview" | "schedule">) {
+  async function startAction(
+    reference: string,
+    targetMode: Exclude<CalendarMode, "overview" | "schedule">,
+    explicitTarget?: ActivityView,
+  ) {
     detailTrackerRef.current.next();
     const requestId = actionTrackerRef.current.next();
     setDetailError(null);
     const localMatch =
+      explicitTarget ??
       monthData?.scheduledActivities.find((a) => a.reference === reference) ??
-      historyData?.completedActivities.find((a) => a.reference === reference) ??
+      historyData?.completedActivities.find((a) => a.reference === reference && !a.completion?.undone) ??
       (selectedActivity?.reference === reference ? selectedActivity : undefined);
     if (localMatch) {
       setActionTarget(localMatch);
@@ -346,32 +408,151 @@ export function CalendarPage() {
 
   async function handleCompletionSaved(saved: ActivityView, isCorrection: boolean) {
     invalidatePendingLookups();
+    const outcome = describeCompletionOutcome(saved, isCorrection);
+    setActionTarget(null);
+    setJustScheduledRef(null);
+    setMode("overview");
+
+    if (outcome.kind === "cancelled") {
+      const targetMonth = saved.scheduledDate.slice(0, 7);
+      setCancelledMonth(targetMonth);
+      setSelectedActivity(saved);
+      setSelectedHistoryCompletionId(null);
+      setBanner({
+        id: nextNoticeId(),
+        kind: "cancelled",
+        activity: saved,
+        count: 1,
+        title: outcome.title,
+        body: outcome.body,
+        isReplay: true,
+      });
+      setTab("cancelled");
+      await loadAll(calendarMonth, historyMonth, targetMonth);
+      return;
+    }
+
+    if (outcome.kind === "reopened") {
+      const targetMonth = saved.scheduledDate.slice(0, 7);
+      setCalendarMonth(targetMonth);
+      setSelectedDate(saved.scheduledDate);
+      setSelectedActivity(saved);
+      setSelectedHistoryCompletionId(null);
+      setBanner({
+        id: nextNoticeId(),
+        kind: "reopened_replay",
+        activity: saved,
+        title: outcome.title,
+        body: outcome.body,
+      });
+      setTab("calendar");
+      await loadAll(targetMonth, historyMonth, cancelledMonth);
+      return;
+    }
+
     const completionMonth = (saved.completedDate ?? manilaNow.date).slice(0, 7);
     setHistoryMonth(completionMonth);
     setSelectedActivity(saved);
+    setSelectedHistoryCompletionId(saved.completion?.id ?? null);
+    setBanner({
+      id: nextNoticeId(),
+      kind: isCorrection ? "corrected" : "completed",
+      activity: saved,
+      title: outcome.title,
+      body: outcome.body,
+    });
+    setTab("history");
+    await loadAll(calendarMonth, completionMonth, cancelledMonth);
+  }
+
+  async function handleCompletionUndone(reopened: ActivityView) {
+    invalidatePendingLookups();
+    const outcome = describeUndoOutcome(reopened);
     setActionTarget(null);
     setJustScheduledRef(null);
-    setBanner({ id: nextNoticeId(), kind: isCorrection ? "corrected" : "completed", activity: saved });
-    setTab("history");
     setMode("overview");
-    await loadAll(calendarMonth, completionMonth, cancelledMonth);
+
+    if (outcome.kind === "cancelled") {
+      const targetMonth = reopened.scheduledDate.slice(0, 7);
+      setCancelledMonth(targetMonth);
+      setSelectedActivity(reopened);
+      setSelectedHistoryCompletionId(null);
+      setBanner({
+        id: nextNoticeId(),
+        kind: "cancelled",
+        activity: reopened,
+        count: 1,
+        title: outcome.title,
+        body: outcome.body,
+        isReplay: true,
+      });
+      setTab("cancelled");
+      await loadAll(calendarMonth, historyMonth, targetMonth);
+      return;
+    }
+
+    if (outcome.kind === "completed") {
+      const completionMonth = (reopened.completedDate ?? manilaNow.date).slice(0, 7);
+      setHistoryMonth(completionMonth);
+      setSelectedActivity(reopened);
+      setSelectedHistoryCompletionId(reopened.completion?.id ?? null);
+      setBanner({
+        id: nextNoticeId(),
+        kind: "completed",
+        activity: reopened,
+        title: outcome.title,
+        body: outcome.body,
+      });
+      setTab("history");
+      await loadAll(calendarMonth, completionMonth, cancelledMonth);
+      return;
+    }
+
+    const reopenedMonth = reopened.scheduledDate.slice(0, 7);
+    setCalendarMonth(reopenedMonth);
+    setSelectedDate(reopened.scheduledDate);
+    setSelectedActivity(reopened);
+    setSelectedHistoryCompletionId(null);
+    setBanner({
+      id: nextNoticeId(),
+      kind: "undone",
+      activity: reopened,
+      title: outcome.title,
+      body: outcome.body,
+    });
+    setTab("calendar");
+    await loadAll(reopenedMonth, historyMonth, cancelledMonth);
   }
 
   async function handleReloadedActivity(
     latest: ActivityView,
-    currentMode: "edit" | "cancel" | "complete" | "correct",
+    currentMode: "edit" | "cancel" | "complete" | "correct" | "undo",
   ) {
     invalidatePendingLookups();
     if ((currentMode === "complete" || currentMode === "edit" || currentMode === "cancel") && latest.status === "COMPLETED") {
       const completionMonth = (latest.completedDate ?? manilaNow.date).slice(0, 7);
       setHistoryMonth(completionMonth);
       setSelectedActivity(latest);
+      setSelectedHistoryCompletionId(latest.completion?.id ?? null);
       setActionTarget(null);
       setJustScheduledRef(null);
       setBanner({ id: nextNoticeId(), kind: "completed", activity: latest });
       setTab("history");
       setMode("overview");
       await loadAll(calendarMonth, completionMonth, cancelledMonth);
+      return;
+    }
+    if ((currentMode === "correct" || currentMode === "undo") && latest.status !== "COMPLETED" && latest.status !== "CANCELLED") {
+      const reopenedMonth = latest.scheduledDate.slice(0, 7);
+      setCalendarMonth(reopenedMonth);
+      setSelectedDate(latest.scheduledDate);
+      setSelectedActivity(latest);
+      setSelectedHistoryCompletionId(null);
+      setActionTarget(null);
+      setJustScheduledRef(null);
+      setMode("overview");
+      setTab("calendar");
+      await loadAll(reopenedMonth, historyMonth, cancelledMonth);
       return;
     }
     if (latest.status === "CANCELLED") {
@@ -388,6 +569,7 @@ export function CalendarPage() {
     }
     setActionTarget(latest);
     setSelectedActivity(latest);
+    setSelectedHistoryCompletionId(latest.completion?.id ?? null);
   }
 
   function selectCalendarDate(date: string, dayActivities: ActivityView[]) {
@@ -407,7 +589,7 @@ export function CalendarPage() {
 
   const scheduledCount = (monthData?.scheduledActivities ?? []).filter((a) => a.status === "SCHEDULED").length;
   const overdueMonthCount = (monthData?.scheduledActivities ?? []).filter((a) => a.status === "OVERDUE").length;
-  const completedMonthCount = (monthData?.completedActivities ?? []).length;
+  const completedMonthCount = (monthData?.completedActivities ?? []).filter((a) => !a.completion?.undone).length;
   const cancelledMonthCount = (monthData?.cancelledActivities ?? []).length;
 
   const firstOverdueReminder = useMemo(
@@ -453,7 +635,7 @@ export function CalendarPage() {
     return (
       <AppShell activeKey="calendar" sectionName="Activity Calendar" modulesData={modulesData}>
         <RecordCompletionForm
-          key={`${mode}:${actionTarget.reference}`}
+          key={`${mode}:${actionTarget.reference}:${actionTarget.completion?.id ?? "new"}`}
           mode={mode === "correct" ? "correct" : "record"}
           activity={actionTarget}
           operatorUsername={user.username}
@@ -469,10 +651,29 @@ export function CalendarPage() {
     );
   }
 
+  if (mode === "undo" && access?.canManage && actionTarget) {
+    return (
+      <AppShell activeKey="calendar" sectionName="Activity Calendar" modulesData={modulesData}>
+        <UndoCompletionForm
+          key={`undo:${actionTarget.reference}:${actionTarget.completion?.id ?? "none"}`}
+          activity={actionTarget}
+          operatorUsername={user.username}
+          onCancel={() => {
+            invalidatePendingLookups();
+            setActionTarget(null);
+            setMode("overview");
+          }}
+          onUndone={(reopened) => void handleCompletionUndone(reopened)}
+          onActivityReloaded={(latest) => void handleReloadedActivity(latest, "undo")}
+        />
+      </AppShell>
+    );
+  }
+
   const showOriginalSchedule =
-    selectedActivity !== null &&
-    (selectedActivity.originalScheduledAt !== selectedActivity.scheduledAt ||
-      selectedActivity.originalName !== selectedActivity.name);
+    calendarSelectedActivity !== null &&
+    (calendarSelectedActivity.originalScheduledAt !== calendarSelectedActivity.scheduledAt ||
+      calendarSelectedActivity.originalName !== calendarSelectedActivity.name);
 
   return (
     <AppShell activeKey="calendar" sectionName="Activity Calendar" modulesData={modulesData}>
@@ -545,6 +746,7 @@ export function CalendarPage() {
               if (tab !== "calendar") {
                 setBanner(null);
                 setDetailError(null);
+                setSelectedActivity((prev) => resolveCalendarSelectedActivity(prev, monthData?.scheduledActivities ?? []));
                 setTab("calendar");
               }
             }}
@@ -738,7 +940,7 @@ export function CalendarPage() {
                       key={item.reference}
                       type="button"
                       className={`selected-day-item ${
-                        selectedActivity?.reference === item.reference ? "selected-day-item--active" : ""
+                        calendarSelectedActivity?.reference === item.reference ? "selected-day-item--active" : ""
                       }`}
                       onClick={() => {
                         invalidatePendingLookups();
@@ -766,31 +968,47 @@ export function CalendarPage() {
           </section>
 
           <aside className="side-stack">
-            {(banner?.kind === "scheduled" || banner?.kind === "edited") && (
+            {(banner?.kind === "scheduled" ||
+              banner?.kind === "edited" ||
+              banner?.kind === "undone" ||
+              banner?.kind === "reopened_replay") && (
               <TemporaryNotice
                 occurrenceId={banner.id}
                 duration="brief"
-                className="callout callout--success"
+                className={`callout ${banner.kind === "reopened_replay" ? "callout--warning" : "callout--success"}`}
                 role="status"
                 closeLabel="Close activity confirmation"
                 onDismiss={() => setBanner(null)}
               >
                 <p className="callout__title">
-                  {banner.kind === "edited"
-                    ? `${banner.activity.name} updated`
-                    : banner.count > 1
-                      ? `${banner.activity.name} scheduled (${banner.count} occurrences)`
-                      : `${banner.activity.name} scheduled`}
+                  {banner.kind === "reopened_replay"
+                    ? banner.title
+                    : banner.kind === "undone"
+                      ? (banner.title ?? `${banner.activity.name} reopened`)
+                      : banner.kind === "edited"
+                        ? `${banner.activity.name} updated`
+                        : banner.count > 1
+                          ? `${banner.activity.name} scheduled (${banner.count} occurrences)`
+                          : `${banner.activity.name} scheduled`}
                 </p>
                 <p className="callout__body">
-                  {banner.kind === "edited" && banner.count > 1
-                    ? `Updated ${banner.count} series occurrences starting ${formatLongDate(banner.activity.scheduledDate)} at ${formatTime12h(banner.activity.scheduledTime)}.`
-                    : `Saved for ${formatLongDate(banner.activity.scheduledDate)} at ${formatTime12h(banner.activity.scheduledTime)}.`}
+                  {banner.kind === "reopened_replay"
+                    ? banner.body
+                    : banner.kind === "undone"
+                      ? (banner.body ??
+                        `Completion undone. ${banner.activity.reference} is ${statusBadgeLabel(banner.activity.status).toLowerCase()} for ${formatLongDate(banner.activity.scheduledDate)} at ${formatTime12h(banner.activity.scheduledTime)}, and its prior completion record stays in Completion history.`)
+                      : banner.kind === "edited" && banner.count > 1
+                        ? `Updated ${banner.count} series occurrences starting ${formatLongDate(banner.activity.scheduledDate)} at ${formatTime12h(banner.activity.scheduledTime)}.`
+                        : `Saved for ${formatLongDate(banner.activity.scheduledDate)} at ${formatTime12h(banner.activity.scheduledTime)}.`}
                 </p>
               </TemporaryNotice>
             )}
 
-            {banner?.kind !== "scheduled" && banner?.kind !== "edited" && firstOverdueReminder && (
+            {banner?.kind !== "scheduled" &&
+              banner?.kind !== "edited" &&
+              banner?.kind !== "undone" &&
+              banner?.kind !== "reopened_replay" &&
+              firstOverdueReminder && (
               <div className="callout callout--danger" role="status">
                 <p className="callout__title">{firstOverdueReminder.name} is overdue</p>
                 <p className="callout__body">
@@ -801,62 +1019,62 @@ export function CalendarPage() {
               </div>
             )}
 
-            {selectedActivity && (
+            {calendarSelectedActivity && (
               <section className="card detail-card" aria-label="Selected activity details">
                 <div className="detail-card__header">
                   <h2>Activity details</h2>
-                  <span className={`pill ${statusPillClass(selectedActivity.status)}`}>
-                    {statusBadgeLabel(selectedActivity.status)}
+                  <span className={`pill ${statusPillClass(calendarSelectedActivity.status)}`}>
+                    {statusBadgeLabel(calendarSelectedActivity.status)}
                   </span>
                 </div>
-                <h3 className="detail-card__name">{selectedActivity.name}</h3>
+                <h3 className="detail-card__name">{calendarSelectedActivity.name}</h3>
                 <p className="detail-card__ref">
-                  {selectedActivity.reference}
-                  {selectedActivity.recurrence !== "ONE_TIME" &&
-                    ` · ${formatRecurrenceLabel(selectedActivity.recurrence)} (#${selectedActivity.seriesIndex})`}
+                  {calendarSelectedActivity.reference}
+                  {calendarSelectedActivity.recurrence !== "ONE_TIME" &&
+                    ` · ${formatRecurrenceLabel(calendarSelectedActivity.recurrence)} (#${calendarSelectedActivity.seriesIndex})`}
                 </p>
 
                 <dl className="detail-list">
                   <div className="detail-list__row">
                     <dt>Scheduled</dt>
-                    <dd>{formatShortDateTime(selectedActivity.scheduledDate, selectedActivity.scheduledTime)}</dd>
+                    <dd>{formatShortDateTime(calendarSelectedActivity.scheduledDate, calendarSelectedActivity.scheduledTime)}</dd>
                   </div>
                   {showOriginalSchedule && (
                     <div className="detail-list__row">
                       <dt>Original schedule</dt>
                       <dd>
                         {formatShortDateTime(
-                          selectedActivity.originalScheduledDate,
-                          selectedActivity.originalScheduledTime,
+                          calendarSelectedActivity.originalScheduledDate,
+                          calendarSelectedActivity.originalScheduledTime,
                         )}
-                        {selectedActivity.originalName !== selectedActivity.name
-                          ? ` (${selectedActivity.originalName})`
+                        {calendarSelectedActivity.originalName !== calendarSelectedActivity.name
+                          ? ` (${calendarSelectedActivity.originalName})`
                           : ""}
                       </dd>
                     </div>
                   )}
                   <div className="detail-list__row">
                     <dt>Scheduled by</dt>
-                    <dd>{selectedActivity.createdBy}</dd>
+                    <dd>{calendarSelectedActivity.createdBy}</dd>
                   </div>
                   <div className="detail-list__row">
                     <dt>Created at</dt>
-                    <dd>{formatManilaTimestamp(selectedActivity.createdAt)}</dd>
+                    <dd>{formatManilaTimestamp(calendarSelectedActivity.createdAt)}</dd>
                   </div>
-                  {selectedActivity.completion && (
+                  {calendarSelectedActivity.completion && (
                     <>
                       <div className="detail-list__row">
                         <dt>Completed</dt>
                         <dd>
                           {formatShortDateTime(
-                            selectedActivity.completion.completedDate,
-                            selectedActivity.completion.completedTime,
+                            calendarSelectedActivity.completion.completedDate,
+                            calendarSelectedActivity.completion.completedTime,
                           )}
                         </dd>
                       </div>
                       <div className="detail-list__row">
                         <dt>Recorded by</dt>
-                        <dd>{selectedActivity.completion.recordedBy}</dd>
+                        <dd>{calendarSelectedActivity.completion.recordedBy}</dd>
                       </div>
                     </>
                   )}
@@ -864,29 +1082,31 @@ export function CalendarPage() {
 
                 <div className="detail-notes">
                   <h3>Activity notes</h3>
-                  <p className="muted-sm">{selectedActivity.scheduleNotes ?? "No notes recorded."}</p>
+                  <p className="muted-sm">{calendarSelectedActivity.scheduleNotes ?? "No notes recorded."}</p>
                 </div>
 
-                <ScheduleHistorySection history={selectedActivity.scheduleHistory} />
+                <ScheduleHistorySection history={calendarSelectedActivity.scheduleHistory} />
 
-                {selectedActivity.completion && (
+                {calendarSelectedActivity.completion && (
                   <>
                     <div className="detail-notes">
                       <h3>Completion notes</h3>
-                      <p className="muted-sm">{selectedActivity.completion.notes}</p>
+                      <p className="muted-sm">{calendarSelectedActivity.completion.notes}</p>
                     </div>
-                    <CompletionCorrectionsSection corrections={selectedActivity.completion.corrections} />
+                    <CompletionCorrectionsSection corrections={calendarSelectedActivity.completion.corrections} />
                   </>
                 )}
 
+                <PriorCompletionHistorySection completions={calendarSelectedActivity.completionHistory ?? []} />
+
                 {access?.canManage &&
-                  selectedActivity.status !== "COMPLETED" &&
-                  selectedActivity.status !== "CANCELLED" && (
+                  calendarSelectedActivity.status !== "COMPLETED" &&
+                  calendarSelectedActivity.status !== "CANCELLED" && (
                     <div className="detail-actions">
                       <button
                         type="button"
                         className="button button--primary button--block"
-                        onClick={() => void startAction(selectedActivity.reference, "complete")}
+                        onClick={() => void startAction(calendarSelectedActivity.reference, "complete")}
                       >
                         Record completion →
                       </button>
@@ -894,14 +1114,14 @@ export function CalendarPage() {
                         <button
                           type="button"
                           className="button button--ghost button--sm"
-                          onClick={() => void startAction(selectedActivity.reference, "edit")}
+                          onClick={() => void startAction(calendarSelectedActivity.reference, "edit")}
                         >
                           Edit / reschedule
                         </button>
                         <button
                           type="button"
                           className="button button--danger button--sm"
-                          onClick={() => void startAction(selectedActivity.reference, "cancel")}
+                          onClick={() => void startAction(calendarSelectedActivity.reference, "cancel")}
                         >
                           Cancel activity
                         </button>
@@ -909,14 +1129,21 @@ export function CalendarPage() {
                     </div>
                   )}
 
-                {access?.canManage && selectedActivity.status === "COMPLETED" && (
+                {access?.canManage && calendarSelectedActivity.status === "COMPLETED" && (
                   <div className="detail-actions">
                     <button
                       type="button"
                       className="button button--ghost button--block"
-                      onClick={() => void startAction(selectedActivity.reference, "correct")}
+                      onClick={() => void startAction(calendarSelectedActivity.reference, "correct", calendarSelectedActivity)}
                     >
                       Correct completion
+                    </button>
+                    <button
+                      type="button"
+                      className="button button--danger button--block"
+                      onClick={() => void startAction(calendarSelectedActivity.reference, "undo", calendarSelectedActivity)}
+                    >
+                      Undo completion
                     </button>
                   </div>
                 )}
@@ -1027,15 +1254,22 @@ export function CalendarPage() {
                   </thead>
                   <tbody>
                     {completedList.map((item) => {
-                      const isSelected = activeHistoryActivity?.reference === item.reference;
+                      const completionKey = item.completion?.id ?? `${item.reference}-${item.recordedAt ?? "entry"}`;
+                      const isSelected = activeHistoryActivity
+                        ? activeHistoryActivity.completion?.id && item.completion?.id
+                          ? activeHistoryActivity.completion.id === item.completion.id
+                          : activeHistoryActivity.reference === item.reference
+                        : false;
+                      const isUndone = Boolean(item.completion?.undone);
                       return (
                         <tr
-                          key={item.reference}
+                          key={completionKey}
                           className={isSelected ? "history-row history-row--selected" : "history-row"}
                           onClick={() => {
-                        invalidatePendingLookups();
-                        setSelectedActivity(item);
-                      }}
+                            invalidatePendingLookups();
+                            setSelectedActivity(item);
+                            setSelectedHistoryCompletionId(item.completion?.id ?? null);
+                          }}
                         >
                           <td className="history-td history-td--activity" data-label="Activity">
                             <button
@@ -1046,11 +1280,14 @@ export function CalendarPage() {
                                 e.stopPropagation();
                                 invalidatePendingLookups();
                                 setSelectedActivity(item);
+                                setSelectedHistoryCompletionId(item.completion?.id ?? null);
                               }}
                             >
                               <strong>{item.name}</strong>
                               <span className="muted-sm">{item.reference}</span>
-                              <span className="pill pill--completed">Completed</span>
+                              <span className={`pill ${isUndone ? "pill--undone" : "pill--completed"}`}>
+                                {isUndone ? "Completion undone" : "Completed"}
+                              </span>
                             </button>
                           </td>
                           <td className="history-td history-td--completed" data-label="Completed">
@@ -1077,7 +1314,7 @@ export function CalendarPage() {
             )}
 
             <p className="muted-sm history-footer">
-              Showing all {completedList.length} completed {completedList.length === 1 ? "activity" : "activities"} in{" "}
+              Showing {completedList.length} completion {completedList.length === 1 ? "entry" : "entries"} in{" "}
               {formatMonthHeading(historyMonth)}
             </p>
           </section>
@@ -1093,15 +1330,14 @@ export function CalendarPage() {
                 onDismiss={() => setBanner(null)}
               >
                 <p className="callout__title">
-                  {banner.kind === "corrected"
-                    ? "Completion correction saved. Original record retained."
-                    : "Completion saved. History retained."}
+                  {banner.title ??
+                    (banner.kind === "corrected"
+                      ? "Completion correction saved. Original record retained."
+                      : "Completion saved. History retained.")}
                 </p>
                 <p className="callout__body">
-                  {banner.activity.name} was completed on{" "}
-                  {banner.activity.completedDate ? formatLongDate(banner.activity.completedDate, false) : "—"} at{" "}
-                  {banner.activity.completedTime ? formatTime12h(banner.activity.completedTime) : "—"} by{" "}
-                  {banner.activity.recordedBy ?? user.username}.
+                  {banner.body ??
+                    `${banner.activity.name} was completed on ${banner.activity.completedDate ? formatLongDate(banner.activity.completedDate, false) : "—"} at ${banner.activity.completedTime ? formatTime12h(banner.activity.completedTime) : "—"} by ${banner.activity.recordedBy ?? user.username}.`}
                 </p>
               </TemporaryNotice>
             )}
@@ -1110,7 +1346,13 @@ export function CalendarPage() {
               <section className="card detail-card" aria-label="Completion details">
                 <div className="detail-card__header">
                   <h2>Completion details</h2>
-                  <span className="pill pill--completed">Completed</span>
+                  <span
+                    className={`pill ${
+                      activeHistoryActivity.completion?.undone ? "pill--undone" : "pill--completed"
+                    }`}
+                  >
+                    {activeHistoryActivity.completion?.undone ? "Completion undone" : "Completed"}
+                  </span>
                 </div>
                 <h3 className="detail-card__name">{activeHistoryActivity.name}</h3>
                 <p className="detail-card__ref">{activeHistoryActivity.reference}</p>
@@ -1120,6 +1362,12 @@ export function CalendarPage() {
                     <dt>Scheduled</dt>
                     <dd>{formatShortDateTime(activeHistoryActivity.scheduledDate, activeHistoryActivity.scheduledTime)}</dd>
                   </div>
+                  {activeHistoryActivity.completion?.undone && (
+                    <div className="detail-list__row">
+                      <dt>Current status</dt>
+                      <dd>{statusBadgeLabel(activeHistoryActivity.status)}</dd>
+                    </div>
+                  )}
                   {(activeHistoryActivity.originalScheduledAt !== activeHistoryActivity.scheduledAt ||
                     activeHistoryActivity.originalName !== activeHistoryActivity.name) && (
                     <div className="detail-list__row">
@@ -1192,17 +1440,39 @@ export function CalendarPage() {
                   <CompletionCorrectionsSection corrections={activeHistoryActivity.completion.corrections} />
                 )}
 
-                {access?.canManage && (
-                  <div className="detail-actions">
-                    <button
-                      type="button"
-                      className="button button--ghost button--block"
-                      onClick={() => void startAction(activeHistoryActivity.reference, "correct")}
-                    >
-                      Correct completion
-                    </button>
+                {activeHistoryActivity.completion?.undone && (
+                  <div className="callout callout--warning">
+                    <p className="callout__title">Completion undone</p>
+                    <p className="callout__body">
+                      Undone by {activeHistoryActivity.completion.undone.undoneBy} on{" "}
+                      {formatManilaTimestamp(activeHistoryActivity.completion.undone.undoneAt)}.
+                    </p>
+                    <p className="callout__body">
+                      Reason: {activeHistoryActivity.completion.undone.reason}
+                    </p>
                   </div>
                 )}
+
+                {access?.canManage &&
+                  activeHistoryActivity.completion &&
+                  !activeHistoryActivity.completion.undone && (
+                    <div className="detail-actions">
+                      <button
+                        type="button"
+                        className="button button--ghost button--block"
+                        onClick={() => void startAction(activeHistoryActivity.reference, "correct", activeHistoryActivity)}
+                      >
+                        Correct completion
+                      </button>
+                      <button
+                        type="button"
+                        className="button button--danger button--block"
+                        onClick={() => void startAction(activeHistoryActivity.reference, "undo", activeHistoryActivity)}
+                      >
+                        Undo completion
+                      </button>
+                    </div>
+                  )}
               </section>
             ) : (
               <section className="card detail-card">
@@ -1214,7 +1484,8 @@ export function CalendarPage() {
             <section className="callout callout--info">
               <p className="callout__title">Retained for your records</p>
               <p className="callout__body">
-                Creation time, original schedule, original completion, and every correction stay visible to both roles.
+                Creation time, original schedule, original completion, every correction, and any undone completion
+                stay visible to both roles.
               </p>
             </section>
           </aside>
@@ -1321,18 +1592,20 @@ export function CalendarPage() {
               <TemporaryNotice
                 occurrenceId={banner.id}
                 duration="brief"
-                className="callout callout--success"
+                className={`callout ${banner.isReplay ? "callout--warning" : "callout--success"}`}
                 role="status"
                 closeLabel="Close cancellation confirmation"
                 onDismiss={() => setBanner(null)}
               >
                 <p className="callout__title">
-                  {banner.count > 1
-                    ? `${banner.count} occurrences cancelled`
-                    : `${banner.activity.name} cancelled`}
+                  {banner.title ??
+                    (banner.count > 1
+                      ? `${banner.count} occurrences cancelled`
+                      : `${banner.activity.name} cancelled`)}
                 </p>
                 <p className="callout__body">
-                  Removed from reminders and the default calendar. The cancellation record stays here.
+                  {banner.body ??
+                    "Removed from reminders and the default calendar. The cancellation record stays here."}
                 </p>
               </TemporaryNotice>
             )}
@@ -1390,6 +1663,8 @@ export function CalendarPage() {
                 )}
 
                 <ScheduleHistorySection history={activeCancelledActivity.scheduleHistory} />
+
+                <PriorCompletionHistorySection completions={activeCancelledActivity.completionHistory ?? []} />
               </section>
             ) : (
               <section className="card detail-card">

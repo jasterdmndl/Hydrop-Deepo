@@ -57,7 +57,15 @@ export interface ActivityCompletionCorrectionView {
   correctedAt: string;
 }
 
+export interface ActivityCompletionUndoView {
+  reason: string;
+  undoneBy: string;
+  undoneAt: string;
+}
+
 export interface ActivityCompletionView {
+  id: string;
+  status: "ACTIVE" | "UNDONE";
   actualCompletedAt: string;
   completedDate: string;
   completedTime: string;
@@ -70,6 +78,7 @@ export interface ActivityCompletionView {
   originalCompletedTime: string;
   originalCompletionNotes: string;
   corrections: ActivityCompletionCorrectionView[];
+  undone: ActivityCompletionUndoView | null;
 }
 
 export interface ActivityView {
@@ -101,6 +110,7 @@ export interface ActivityView {
   recordedBy: string | null;
   recordedAt: string | null;
   completion: ActivityCompletionView | null;
+  completionHistory?: ActivityCompletionView[];
 }
 
 export interface ScheduleSaveResponse extends ActivityView {
@@ -511,6 +521,22 @@ export function cancelDraftSignature(draft: {
   ]);
 }
 
+export function completionDraftSignature(draft: {
+  reference: string;
+  expectedVersion: number;
+  completedDate: string;
+  completedTime: string;
+  completionNotes: string;
+}): string {
+  return JSON.stringify([
+    draft.reference,
+    draft.expectedVersion,
+    draft.completedDate.trim(),
+    draft.completedTime.trim(),
+    draft.completionNotes.trim(),
+  ]);
+}
+
 export function correctionDraftSignature(draft: {
   reference: string;
   expectedVersion: number;
@@ -527,6 +553,122 @@ export function correctionDraftSignature(draft: {
     draft.completionNotes.trim(),
     draft.reason.trim(),
   ]);
+}
+
+export function undoCompletionDraftSignature(draft: {
+  reference: string;
+  expectedVersion: number;
+  completionId: string;
+  reason: string;
+}): string {
+  return JSON.stringify([
+    draft.reference,
+    draft.expectedVersion,
+    draft.completionId,
+    draft.reason.trim(),
+  ]);
+}
+
+/**
+ * Resolves any selected activity (including an undone historical completion row)
+ * to the occurrence's live Calendar view and current active completion.
+ */
+export function resolveCalendarSelectedActivity(
+  selected: ActivityView | null,
+  scheduledActivities: ActivityView[],
+): ActivityView | null {
+  if (!selected) return null;
+  const liveMatch = scheduledActivities.find((item) => item.reference === selected.reference);
+  if (liveMatch) {
+    return liveMatch;
+  }
+  if (selected.status !== "COMPLETED") {
+    return {
+      ...selected,
+      actualCompletedAt: null,
+      completedDate: null,
+      completedTime: null,
+      completionNotes: null,
+      recordedBy: null,
+      recordedAt: null,
+      completion: null,
+    };
+  }
+  const activeFromHistory =
+    selected.completionHistory?.find((entry) => entry.undone === null) ??
+    (selected.completion && !selected.completion.undone ? selected.completion : null);
+  if (!activeFromHistory) {
+    return selected;
+  }
+  return {
+    ...selected,
+    actualCompletedAt: activeFromHistory.actualCompletedAt,
+    completedDate: activeFromHistory.completedDate,
+    completedTime: activeFromHistory.completedTime,
+    completionNotes: activeFromHistory.completionNotes,
+    recordedBy: activeFromHistory.recordedBy,
+    recordedAt: activeFromHistory.recordedAt,
+    completion: activeFromHistory,
+  };
+}
+
+export type CompletionOutcomeNotice =
+  | { kind: "completed" | "corrected"; title: string; body: string }
+  | { kind: "reopened"; title: string; body: string }
+  | { kind: "cancelled"; title: string; body: string };
+
+export function describeCompletionOutcome(
+  saved: ActivityView,
+  isCorrection: boolean,
+): CompletionOutcomeNotice {
+  if (saved.status === "CANCELLED") {
+    return {
+      kind: "cancelled",
+      title: `${saved.name} is already Cancelled`,
+      body: `An earlier completion request was replayed after this activity was cancelled. Its cancellation details and prior history are shown here.`,
+    };
+  }
+  if (saved.status === "SCHEDULED" || saved.status === "OVERDUE") {
+    const statusLabel = saved.status === "OVERDUE" ? "Overdue" : "Scheduled";
+    return {
+      kind: "reopened",
+      title: `${saved.name} is still ${statusLabel}`,
+      body: `An earlier completion request was replayed after this activity was reopened. Record completion again if the work is now done.`,
+    };
+  }
+  return {
+    kind: isCorrection ? "corrected" : "completed",
+    title: isCorrection ? "Completion correction saved. Original record retained." : "Completion saved. History retained.",
+    body: `${saved.name} was completed on ${saved.completedDate ? formatLongDate(saved.completedDate, false) : "—"} at ${saved.completedTime ? formatTime12h(saved.completedTime) : "—"} by ${saved.recordedBy ?? "Owner"}.`,
+  };
+}
+
+export type UndoOutcomeNotice =
+  | { kind: "undone"; title: string; body: string }
+  | { kind: "completed"; title: string; body: string }
+  | { kind: "cancelled"; title: string; body: string };
+
+export function describeUndoOutcome(result: ActivityView): UndoOutcomeNotice {
+  if (result.status === "CANCELLED") {
+    return {
+      kind: "cancelled",
+      title: `${result.name} is already Cancelled`,
+      body: `An earlier undo request was replayed after this activity was cancelled. Its cancellation details and prior history are shown here.`,
+    };
+  }
+  if (result.status === "COMPLETED") {
+    return {
+      kind: "completed",
+      title: `${result.name} is Completed`,
+      body: `An earlier undo request was replayed, so the new completion remains active.`,
+    };
+  }
+  const statusLabel = result.status === "OVERDUE" ? "overdue" : "scheduled";
+  return {
+    kind: "undone",
+    title: `${result.name} reopened`,
+    body: `Completion undone. ${result.reference} is ${statusLabel} for ${formatLongDate(result.scheduledDate)} at ${formatTime12h(result.scheduledTime)}, and its prior completion record stays in Completion history.`,
+  };
 }
 
 /**

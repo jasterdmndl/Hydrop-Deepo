@@ -28,6 +28,7 @@ import {
   calendarRepository as repo,
   type OccurrenceDbRow,
   toActivityView,
+  toCompletionHistoryActivityView,
   toSeriesSummary,
 } from "./repository.js";
 
@@ -74,6 +75,7 @@ const cancelBody = z.object({
 
 const completionBody = z.object({
   expectedVersion: z.number().int().min(1).optional(),
+  requestKey: z.string().trim().min(1).max(128).optional(),
   completedDate: z.string().optional(),
   completedTime: z.string().optional(),
   completedAt: z.string().optional(),
@@ -86,6 +88,7 @@ const completionBody = z.object({
 
 const correctCompletionBody = z.object({
   expectedVersion: z.number().int().min(1),
+  completionId: z.string().uuid().optional(),
   requestKey: z.string().trim().min(1).max(128).optional(),
   completedDate: z.string().optional(),
   completedTime: z.string().optional(),
@@ -96,6 +99,15 @@ const correctCompletionBody = z.object({
   reason: z.string().max(500).optional(),
   confirmed: z.boolean().optional(),
   confirmCompleted: z.boolean().optional(),
+});
+
+const undoCompletionBody = z.object({
+  expectedVersion: z.number().int().min(1),
+  completionId: z.string().uuid(),
+  requestKey: z.string().trim().min(1).max(128).optional(),
+  reason: z.string().max(500).optional(),
+  confirmed: z.boolean().optional(),
+  confirmUndo: z.boolean().optional(),
 });
 
 function normalizeNotes(primary?: string, fallback?: string): string | null {
@@ -125,16 +137,16 @@ async function readSnapshot<T>(db: Database, fn: (tx: Queryable) => Promise<T>):
 async function hydrateViews(db: Queryable, rows: OccurrenceDbRow[], now: Date): Promise<ActivityView[]> {
   if (rows.length === 0) return [];
   const ids = rows.map((r) => r.id);
-  const [changesByOccurrence, correctionsByOccurrence] = await Promise.all([
+  const [changesByOccurrence, completionsByOccurrence] = await Promise.all([
     repo.loadChangesByOccurrenceIds(db, ids),
-    repo.loadCompletionCorrectionsByOccurrenceIds(db, ids),
+    repo.loadCompletionsByOccurrenceIds(db, ids),
   ]);
   return rows.map((row) =>
     toActivityView(
       row,
       now,
       changesByOccurrence.get(row.id) ?? [],
-      correctionsByOccurrence.get(row.id) ?? [],
+      completionsByOccurrence.get(row.id) ?? [],
     ),
   );
 }
@@ -285,9 +297,9 @@ export function calendarRoutes(db: Database): Router {
 
       const allRows = [...scheduledRows, ...completedRows, ...cancelledRows];
       const allIds = allRows.map((r) => r.id);
-      const [changesByOccurrence, correctionsByOccurrence] = await Promise.all([
+      const [changesByOccurrence, completionsByOccurrence] = await Promise.all([
         repo.loadChangesByOccurrenceIds(tx, allIds),
-        repo.loadCompletionCorrectionsByOccurrenceIds(tx, allIds),
+        repo.loadCompletionsByOccurrenceIds(tx, allIds),
       ]);
 
       return {
@@ -297,15 +309,15 @@ export function calendarRoutes(db: Database): Router {
             row,
             req.now,
             changesByOccurrence.get(row.id) ?? [],
-            correctionsByOccurrence.get(row.id) ?? [],
+            completionsByOccurrence.get(row.id) ?? [],
           ),
         ),
         completedActivities: completedRows.map((row) =>
-          toActivityView(
+          toCompletionHistoryActivityView(
             row,
             req.now,
             changesByOccurrence.get(row.id) ?? [],
-            correctionsByOccurrence.get(row.id) ?? [],
+            completionsByOccurrence.get(row.id) ?? [],
           ),
         ),
         cancelledActivities: cancelledRows.map((row) =>
@@ -313,7 +325,7 @@ export function calendarRoutes(db: Database): Router {
             row,
             req.now,
             changesByOccurrence.get(row.id) ?? [],
-            correctionsByOccurrence.get(row.id) ?? [],
+            completionsByOccurrence.get(row.id) ?? [],
           ),
         ),
       };
@@ -1177,6 +1189,11 @@ export function calendarRoutes(db: Database): Router {
     }
 
     const body = parsed.data;
+    const requestKey = extractRequestKey(body.requestKey, req);
+    if (requestKey.length > 128) {
+      sendError(res, 400, "VALIDATION_FAILED", "A valid completion request key is required.");
+      return;
+    }
     const confirmed = body.confirmed ?? body.confirmCompleted ?? false;
     if (confirmed !== true) {
       sendError(res, 400, "VALIDATION_FAILED", "Confirm that this activity has been completed.");
@@ -1204,12 +1221,41 @@ export function calendarRoutes(db: Database): Router {
       return;
     }
 
+    const fingerprint = JSON.stringify({
+      targetReference: reference,
+      expectedVersion: body.expectedVersion ?? null,
+      actualCompletedAt: actualCompletedAt.toISOString(),
+      completionNotes,
+    });
+
     const outcome = await db.transaction(async (tx) => {
       await repo.lockForSchedule(tx);
+
+      if (requestKey) {
+        const existingReq = await repo.findMutationRequestByKey(tx, requestKey);
+        if (existingReq) {
+          if (
+            existingReq.operation !== "COMPLETE" ||
+            existingReq.targetReference !== reference ||
+            existingReq.payloadFingerprint !== fingerprint
+          ) {
+            return { kind: "key-conflict" as const };
+          }
+          const current = await repo.findByReference(tx, reference);
+          if (!current) return { kind: "not-found" as const };
+          const [activity] = await hydrateViews(tx, [current], req.now);
+          return { kind: "replayed" as const, activity: activity! };
+        }
+      }
+
       const locked = await repo.lockOccurrenceForCompletion(tx, reference);
       if (!locked) return { kind: "not-found" as const };
       if (locked.cancelledAt !== null) return { kind: "cancelled" as const };
-      if (body.expectedVersion !== undefined && locked.version !== body.expectedVersion) {
+      if (body.expectedVersion === undefined) {
+        if (await repo.hasPriorUndoneCompletion(tx, locked.id)) {
+          return { kind: "stale-activity" as const };
+        }
+      } else if (locked.version !== body.expectedVersion) {
         const current = await repo.findByReference(tx, reference);
         const isIdenticalReplay =
           current !== undefined &&
@@ -1238,6 +1284,19 @@ export function calendarRoutes(db: Database): Router {
         recordedByUserId: req.auth!.user.id,
         recordedAt: req.now,
       });
+      if (inserted && requestKey) {
+        await repo.insertMutationRequest(tx, {
+          requestKey,
+          operation: "COMPLETE",
+          targetReference: reference,
+          scope: "THIS_OCCURRENCE",
+          payloadFingerprint: fingerprint,
+          responseStatus: 200,
+          affectedReferences: [reference],
+          createdByUserId: req.auth!.user.id,
+          createdAt: req.now,
+        });
+      }
       const updated = await repo.findByReference(tx, reference);
       const [activity] = await hydrateViews(tx, [updated!], req.now);
       return { kind: (inserted ? "ok" : "replayed") as "ok" | "replayed", activity: activity! };
@@ -1257,6 +1316,154 @@ export function calendarRoutes(db: Database): Router {
         409,
         "STALE_ACTIVITY",
         "This activity changed before completion finished. Reload the activity and review the latest details.",
+      );
+      return;
+    }
+    if (outcome.kind === "key-conflict") {
+      sendError(
+        res,
+        409,
+        "REQUEST_KEY_CONFLICT",
+        "This completion key was already used for a different request.",
+      );
+      return;
+    }
+
+    res.status(200).json({ ...outcome.activity, activity: outcome.activity, replayed: outcome.kind === "replayed" });
+  });
+
+  router.post("/activities/:reference/completion/undo", requireRole("OWNER"), async (req, res) => {
+    const reference = paramReference(req.params.reference);
+    if (!reference) {
+      sendError(res, 404, "NOT_FOUND", "Activity not found.");
+      return;
+    }
+
+    const parsed = undoCompletionBody.safeParse(req.body);
+    if (!parsed.success) {
+      sendError(
+        res,
+        400,
+        "VALIDATION_FAILED",
+        "Select the completion record, enter a short undo reason, and confirm.",
+      );
+      return;
+    }
+
+    const body = parsed.data;
+    const requestKey = extractRequestKey(body.requestKey, req);
+    if (!requestKey || requestKey.length > 128) {
+      sendError(res, 400, "VALIDATION_FAILED", "An undo request key is required.");
+      return;
+    }
+
+    const confirmed = body.confirmed ?? body.confirmUndo ?? false;
+    if (confirmed !== true) {
+      sendError(res, 400, "VALIDATION_FAILED", "Confirm that you want to undo this completion.");
+      return;
+    }
+
+    const reason = (body.reason ?? "").trim();
+    if (!reason) {
+      sendError(res, 400, "VALIDATION_FAILED", "Enter a reason for undoing completion.");
+      return;
+    }
+
+    const fingerprint = JSON.stringify({
+      targetReference: reference,
+      expectedVersion: body.expectedVersion,
+      completionId: body.completionId,
+      reason,
+    });
+
+    const outcome = await db.transaction(async (tx) => {
+      await repo.lockForSchedule(tx);
+
+      const existingReq = await repo.findMutationRequestByKey(tx, requestKey);
+      if (existingReq) {
+        if (
+          existingReq.operation !== "UNDO_COMPLETION" ||
+          existingReq.targetReference !== reference ||
+          existingReq.payloadFingerprint !== fingerprint
+        ) {
+          return { kind: "key-conflict" as const };
+        }
+        const row = await repo.findByReference(tx, reference);
+        if (!row) return { kind: "not-found" as const };
+        const [activity] = await hydrateViews(tx, [row], req.now);
+        return { kind: "replayed" as const, activity: activity! };
+      }
+
+      const target = await repo.findByReference(tx, reference);
+      if (!target) {
+        return { kind: "not-found" as const };
+      }
+      if (target.cancelledAt !== null) {
+        return { kind: "already-cancelled" as const };
+      }
+      if (target.completionId === null) {
+        return { kind: "not-completed" as const };
+      }
+      if (target.completionId !== body.completionId || target.version !== body.expectedVersion) {
+        return { kind: "stale-activity" as const };
+      }
+
+      const undone = await repo.undoCompletion(tx, {
+        occurrenceId: target.id,
+        completionId: target.completionId,
+        requestKey,
+        reason,
+        undoneByUserId: req.auth!.user.id,
+        undoneAt: req.now,
+      });
+      if (!undone) {
+        return { kind: "stale-activity" as const };
+      }
+
+      await repo.insertMutationRequest(tx, {
+        requestKey,
+        operation: "UNDO_COMPLETION",
+        targetReference: reference,
+        scope: "THIS_OCCURRENCE",
+        payloadFingerprint: fingerprint,
+        responseStatus: 200,
+        affectedReferences: [reference],
+        createdByUserId: req.auth!.user.id,
+        createdAt: req.now,
+      });
+
+      const updated = await repo.findByReference(tx, reference);
+      const [activity] = await hydrateViews(tx, [updated!], req.now);
+      return { kind: "undone" as const, activity: activity! };
+    });
+
+    if (outcome.kind === "not-found") {
+      sendError(res, 404, "NOT_FOUND", "Activity not found.");
+      return;
+    }
+    if (outcome.kind === "already-cancelled") {
+      sendError(res, 409, "ACTIVITY_ALREADY_CANCELLED", "Cancelled activities cannot undo completion.");
+      return;
+    }
+    if (outcome.kind === "not-completed") {
+      sendError(res, 409, "ACTIVITY_NOT_COMPLETED", "Only active completed activities can have completion undone.");
+      return;
+    }
+    if (outcome.kind === "stale-activity") {
+      sendError(
+        res,
+        409,
+        "STALE_ACTIVITY",
+        "This activity changed while you were undoing completion. Reload and review the latest record.",
+      );
+      return;
+    }
+    if (outcome.kind === "key-conflict") {
+      sendError(
+        res,
+        409,
+        "REQUEST_KEY_CONFLICT",
+        "This undo key was already used for a different request.",
       );
       return;
     }
@@ -1325,6 +1532,14 @@ export function calendarRoutes(db: Database): Router {
     const fingerprint = JSON.stringify({
       targetReference: reference,
       expectedVersion: body.expectedVersion,
+      completionId: body.completionId ?? null,
+      actualCompletedAt: actualCompletedAt.toISOString(),
+      completionNotes,
+      reason,
+    });
+    const legacyFingerprint = JSON.stringify({
+      targetReference: reference,
+      expectedVersion: body.expectedVersion,
       actualCompletedAt: actualCompletedAt.toISOString(),
       completionNotes,
       reason,
@@ -1335,11 +1550,24 @@ export function calendarRoutes(db: Database): Router {
 
       const existingReq = await repo.findMutationRequestByKey(tx, requestKey);
       if (existingReq) {
+        let matches =
+          existingReq.operation === "CORRECT_COMPLETION" &&
+          existingReq.targetReference === reference &&
+          existingReq.payloadFingerprint === fingerprint;
         if (
-          existingReq.operation !== "CORRECT_COMPLETION" ||
-          existingReq.targetReference !== reference ||
-          existingReq.payloadFingerprint !== fingerprint
+          !matches &&
+          existingReq.operation === "CORRECT_COMPLETION" &&
+          existingReq.targetReference === reference &&
+          existingReq.payloadFingerprint === legacyFingerprint
         ) {
+          if (body.completionId === undefined) {
+            matches = true;
+          } else {
+            const recordedCompletionId = await repo.findCorrectionCompletionIdByRequestKey(tx, requestKey);
+            matches = recordedCompletionId === body.completionId;
+          }
+        }
+        if (!matches) {
           return { kind: "key-conflict" as const };
         }
         const row = await repo.findByReference(tx, reference);
@@ -1355,15 +1583,19 @@ export function calendarRoutes(db: Database): Router {
       if (target.cancelledAt !== null) {
         return { kind: "already-cancelled" as const };
       }
-      if (target.actualCompletedAt === null || target.completionNotes === null) {
+      if (target.completionId === null || target.actualCompletedAt === null || target.completionNotes === null) {
         return { kind: "not-completed" as const };
       }
-      if (target.version !== body.expectedVersion) {
+      if (
+        (body.completionId !== undefined && target.completionId !== body.completionId) ||
+        target.version !== body.expectedVersion
+      ) {
         return { kind: "stale-activity" as const };
       }
 
       await repo.correctCompletion(tx, {
         occurrenceId: target.id,
+        completionId: target.completionId,
         requestKey,
         previousActualCompletedAt: toDate(target.actualCompletedAt),
         newActualCompletedAt: actualCompletedAt,
@@ -1418,6 +1650,145 @@ export function calendarRoutes(db: Database): Router {
         409,
         "REQUEST_KEY_CONFLICT",
         "This correction key was already used for a different request.",
+      );
+      return;
+    }
+
+    res.status(200).json({ ...outcome.activity, activity: outcome.activity, replayed: outcome.kind === "replayed" });
+  });
+
+  router.post("/activities/:reference/completion/undo", requireRole("OWNER"), async (req, res) => {
+    const reference = paramReference(req.params.reference);
+    if (!reference) {
+      sendError(res, 404, "NOT_FOUND", "Activity not found.");
+      return;
+    }
+
+    const parsed = undoCompletionBody.safeParse(req.body);
+    if (!parsed.success) {
+      sendError(
+        res,
+        400,
+        "VALIDATION_FAILED",
+        "Select the completion record, enter a short undo reason, and confirm.",
+      );
+      return;
+    }
+
+    const body = parsed.data;
+    const requestKey = extractRequestKey(body.requestKey, req);
+    if (!requestKey || requestKey.length > 128) {
+      sendError(res, 400, "VALIDATION_FAILED", "An undo request key is required.");
+      return;
+    }
+
+    const confirmed = body.confirmed ?? body.confirmUndo ?? false;
+    if (confirmed !== true) {
+      sendError(res, 400, "VALIDATION_FAILED", "Confirm that you want to undo this completion.");
+      return;
+    }
+
+    const reason = (body.reason ?? "").trim();
+    if (!reason) {
+      sendError(res, 400, "VALIDATION_FAILED", "Enter a reason for undoing completion.");
+      return;
+    }
+
+    const fingerprint = JSON.stringify({
+      targetReference: reference,
+      expectedVersion: body.expectedVersion,
+      completionId: body.completionId,
+      reason,
+    });
+
+    const outcome = await db.transaction(async (tx) => {
+      await repo.lockForSchedule(tx);
+
+      const existingReq = await repo.findMutationRequestByKey(tx, requestKey);
+      if (existingReq) {
+        if (
+          existingReq.operation !== "UNDO_COMPLETION" ||
+          existingReq.targetReference !== reference ||
+          existingReq.payloadFingerprint !== fingerprint
+        ) {
+          return { kind: "key-conflict" as const };
+        }
+        const row = await repo.findByReference(tx, reference);
+        if (!row) return { kind: "not-found" as const };
+        const [activity] = await hydrateViews(tx, [row], req.now);
+        return { kind: "replayed" as const, activity: activity! };
+      }
+
+      const target = await repo.findByReference(tx, reference);
+      if (!target) {
+        return { kind: "not-found" as const };
+      }
+      if (target.cancelledAt !== null) {
+        return { kind: "already-cancelled" as const };
+      }
+      if (target.completionId === null) {
+        return { kind: "not-completed" as const };
+      }
+      if (target.completionId !== body.completionId || target.version !== body.expectedVersion) {
+        return { kind: "stale-activity" as const };
+      }
+
+      const undone = await repo.undoCompletion(tx, {
+        occurrenceId: target.id,
+        completionId: target.completionId,
+        requestKey,
+        reason,
+        undoneByUserId: req.auth!.user.id,
+        undoneAt: req.now,
+      });
+      if (!undone) {
+        return { kind: "stale-activity" as const };
+      }
+
+      await repo.insertMutationRequest(tx, {
+        requestKey,
+        operation: "UNDO_COMPLETION",
+        targetReference: reference,
+        scope: "THIS_OCCURRENCE",
+        payloadFingerprint: fingerprint,
+        responseStatus: 200,
+        affectedReferences: [reference],
+        createdByUserId: req.auth!.user.id,
+        createdAt: req.now,
+      });
+
+      const updated = await repo.findByReference(tx, reference);
+      const [activity] = await hydrateViews(tx, [updated!], req.now);
+      return { kind: "undone" as const, activity: activity! };
+    });
+
+    if (outcome.kind === "not-found") {
+      sendError(res, 404, "NOT_FOUND", "Activity not found.");
+      return;
+    }
+    if (outcome.kind === "already-cancelled") {
+      sendError(res, 409, "ACTIVITY_ALREADY_CANCELLED", "Cancelled activities cannot undo completion.");
+      return;
+    }
+    if (outcome.kind === "not-completed") {
+      sendError(res, 409, "ACTIVITY_NOT_COMPLETED", "Only active completed activities can have completion undone.");
+      return;
+    }
+    if (outcome.kind === "stale-activity") {
+      sendError(
+        res,
+        409,
+        "STALE_ACTIVITY",
+        "This activity changed while you were undoing completion. Reload and review the latest record.",
+      );
+      return;
+    }
+    if (outcome.kind === "key-conflict") {
+      sendError(
+        res,
+        409,
+        "REQUEST_KEY_CONFLICT",
+        "This undo key was already used for a different request.",
       );
       return;
     }

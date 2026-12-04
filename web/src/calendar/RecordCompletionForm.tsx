@@ -2,6 +2,7 @@ import { type FormEvent, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api";
 import {
   type ActivityView,
+  completionDraftSignature,
   correctionDraftSignature,
   currentManilaDateAndTime,
   formatLongDate,
@@ -45,6 +46,22 @@ export function RecordCompletionForm({
   const [staleMessage, setStaleMessage] = useState<string | null>(null);
 
   const requestKeyRef = useRef<{ signature: string; key: string } | null>(null);
+
+  function getCompletionRequestKey(): string {
+    const signature = completionDraftSignature({
+      reference: activity.reference,
+      expectedVersion: activity.version,
+      completedDate,
+      completedTime,
+      completionNotes,
+    });
+    if (requestKeyRef.current && requestKeyRef.current.signature === signature) {
+      return requestKeyRef.current.key;
+    }
+    const key = makeRequestKey("comp");
+    requestKeyRef.current = { signature, key };
+    return key;
+  }
 
   function getCorrectionRequestKey(): string {
     const signature = correctionDraftSignature({
@@ -115,6 +132,7 @@ export function RecordCompletionForm({
             body: {
               requestKey: getCorrectionRequestKey(),
               expectedVersion: activity.version,
+              completionId: activity.completion?.id,
               completedDate,
               completedTime,
               completionNotes: completionNotes.trim(),
@@ -125,6 +143,7 @@ export function RecordCompletionForm({
         : await api<ActivityView>(`/api/calendar/activities/${encodeURIComponent(activity.reference)}/completion`, {
             method: "POST",
             body: {
+              requestKey: getCompletionRequestKey(),
               expectedVersion: activity.version,
               completedDate,
               completedTime,

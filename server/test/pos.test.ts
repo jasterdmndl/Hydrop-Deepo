@@ -3430,6 +3430,7 @@ describe("POS station day and refill sales", () => {
           "0023_inventory_late_entries_and_reviews.sql",
           "0024_inventory_movement_corrections.sql",
           "0025_auth_password_recovery.sql",
+          "0026_calendar_undo_completion.sql",
         ]);
 
         const cashierAfter = await signIn(upgradeApp, "upcashier", upCashier.password);
@@ -3573,6 +3574,7 @@ describe("POS station day and refill sales", () => {
           "0023_inventory_late_entries_and_reviews.sql",
           "0024_inventory_movement_corrections.sql",
           "0025_auth_password_recovery.sql",
+          "0026_calendar_undo_completion.sql",
         ]);
       } finally {
         await revisedDb.close();
@@ -3701,6 +3703,7 @@ describe("POS station day and refill sales", () => {
           "0023_inventory_late_entries_and_reviews.sql",
           "0024_inventory_movement_corrections.sql",
           "0025_auth_password_recovery.sql",
+          "0026_calendar_undo_completion.sql",
         ]);
 
         const cashier = await signIn(upgradeApp, "f6cashier", upCashier.password);
@@ -3994,6 +3997,7 @@ describe("POS station day and refill sales", () => {
           "0023_inventory_late_entries_and_reviews.sql",
           "0024_inventory_movement_corrections.sql",
           "0025_auth_password_recovery.sql",
+          "0026_calendar_undo_completion.sql",
         ]);
 
         const cashier = await signIn(upgradeApp, "f7cashier", upCashier.password);
@@ -4236,6 +4240,7 @@ describe("POS station day and refill sales", () => {
           "0023_inventory_late_entries_and_reviews.sql",
           "0024_inventory_movement_corrections.sql",
           "0025_auth_password_recovery.sql",
+          "0026_calendar_undo_completion.sql",
         ]);
 
         // Cross Asia/Manila midnight with cash collection never started on draftRef

@@ -5959,6 +5959,12 @@ textarea:focus-visible {
   border: 1px solid #cbd5e1;
 }
 
+.pill--undone {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #f59e0b;
+}
+
 .button--danger {
   background: #b91c1c;
   color: #ffffff;

@@ -1371,7 +1371,7 @@ describe("Final Inventory Task 1 — operating supplies, receiving, usage, and D
         [roundId, merchId, saleId, empId],
       );
 
-      // Apply migrations 0021 through 0025 onto the populated database.
+      // Apply migrations 0021 through 0026 onto the populated database.
       const newlyApplied = await runMigrations(db, MIGRATIONS_DIR);
       expect(newlyApplied).toEqual([
         "0021_inventory_supplies_and_movements.sql",
@@ -1379,6 +1379,7 @@ describe("Final Inventory Task 1 — operating supplies, receiving, usage, and D
         "0023_inventory_late_entries_and_reviews.sql",
         "0024_inventory_movement_corrections.sql",
         "0025_auth_password_recovery.sql",
+        "0026_calendar_undo_completion.sql",
       ]);
 
       const empAcct = await signIn(app, "upg_emp", upgEmp.password);

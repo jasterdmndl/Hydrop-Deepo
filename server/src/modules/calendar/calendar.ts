@@ -69,7 +69,15 @@ export interface ActivityCompletionCorrectionView {
   correctedAt: string;
 }
 
+export interface ActivityCompletionUndoView {
+  reason: string;
+  undoneBy: string;
+  undoneAt: string;
+}
+
 export interface ActivityCompletionView {
+  id: string;
+  status: "ACTIVE" | "UNDONE";
   actualCompletedAt: string;
   completedDate: string;
   completedTime: string;
@@ -82,6 +90,7 @@ export interface ActivityCompletionView {
   originalCompletedTime: string;
   originalCompletionNotes: string;
   corrections: ActivityCompletionCorrectionView[];
+  undone: ActivityCompletionUndoView | null;
 }
 
 export interface ActivityView {
@@ -113,6 +122,7 @@ export interface ActivityView {
   recordedBy: string | null;
   recordedAt: string | null;
   completion: ActivityCompletionView | null;
+  completionHistory: ActivityCompletionView[];
 }
 
 export interface ReminderItem {

@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   type ActivityView,
   buildMonthGrid,
+  completionDraftSignature,
   createRequestTracker,
   currentManilaDateAndTime,
+  describeCompletionOutcome,
+  describeUndoOutcome,
   formatLongDate,
   formatManilaTimestamp,
   formatMonthHeading,
@@ -11,9 +14,11 @@ import {
   formatTime12h,
   MAX_SERIES_OCCURRENCES,
   previewRepeatSchedule,
+  resolveCalendarSelectedActivity,
   resolveSelectedActivityForDate,
   scheduleDraftSignature,
   shiftMonth,
+  undoCompletionDraftSignature,
 } from "./calendarView";
 
 function makeActivity(reference: string, scheduledDate: string): ActivityView {
@@ -196,5 +201,179 @@ describe("calendar view helpers", () => {
     expect(resolveSelectedActivityForDate(null, "2026-11-19", [nov19])).toEqual(nov19);
     expect(resolveSelectedActivityForDate(nov19, "2026-11-21", [nov21a, nov21b])).toBeNull();
     expect(resolveSelectedActivityForDate(nov21b, "2026-11-21", [nov21a, nov21b])).toEqual(nov21b);
+  });
+
+  it("keeps the same undo completion signature across retries and rotates on reason or completion change", () => {
+    const a = undoCompletionDraftSignature({
+      reference: "ACT-1113-01",
+      expectedVersion: 2,
+      completionId: "comp-1",
+      reason: "Logged on wrong date",
+    });
+    const retry = undoCompletionDraftSignature({
+      reference: "ACT-1113-01",
+      expectedVersion: 2,
+      completionId: "comp-1",
+      reason: "  Logged on wrong date ",
+    });
+    const changedReason = undoCompletionDraftSignature({
+      reference: "ACT-1113-01",
+      expectedVersion: 2,
+      completionId: "comp-1",
+      reason: "Work not yet done",
+    });
+    const changedCompletion = undoCompletionDraftSignature({
+      reference: "ACT-1113-01",
+      expectedVersion: 4,
+      completionId: "comp-2",
+      reason: "Logged on wrong date",
+    });
+    expect(a).toBe(retry);
+    expect(a).not.toBe(changedReason);
+    expect(a).not.toBe(changedCompletion);
+
+    const compSig1 = completionDraftSignature({
+      reference: "ACT-1113-01",
+      expectedVersion: 1,
+      completedDate: "2026-11-13",
+      completedTime: "10:00",
+      completionNotes: "Done",
+    });
+    const compSig2 = completionDraftSignature({
+      reference: "ACT-1113-01",
+      expectedVersion: 3,
+      completedDate: "2026-11-13",
+      completedTime: "10:00",
+      completionNotes: "Done",
+    });
+    expect(compSig1).not.toBe(compSig2);
+  });
+
+  it("Finding 4: resolves an undone history row to the occurrence's current active completion when switching to Calendar", () => {
+    const activeCompletion = {
+      id: "comp-2",
+      status: "ACTIVE" as const,
+      actualCompletedAt: "2026-11-19T09:00:00+08:00",
+      completedDate: "2026-11-19",
+      completedTime: "09:00",
+      notes: "Current active notes",
+      completionNotes: "Current active notes",
+      recordedBy: "owner1",
+      recordedAt: "2026-11-19T09:05:00+08:00",
+      originalActualCompletedAt: "2026-11-19T09:00:00+08:00",
+      originalCompletedDate: "2026-11-19",
+      originalCompletedTime: "09:00",
+      originalCompletionNotes: "Current active notes",
+      corrections: [],
+      undone: null,
+    };
+    const undoneCompletion = {
+      id: "comp-1",
+      status: "UNDONE" as const,
+      actualCompletedAt: "2026-11-18T09:00:00+08:00",
+      completedDate: "2026-11-18",
+      completedTime: "09:00",
+      notes: "Old undone notes",
+      completionNotes: "Old undone notes",
+      recordedBy: "owner1",
+      recordedAt: "2026-11-18T09:05:00+08:00",
+      originalActualCompletedAt: "2026-11-18T09:00:00+08:00",
+      originalCompletedDate: "2026-11-18",
+      originalCompletedTime: "09:00",
+      originalCompletionNotes: "Old undone notes",
+      corrections: [],
+      undone: { reason: "Mistake", undoneBy: "owner1", undoneAt: "2026-11-18T10:00:00+08:00" },
+    };
+
+    const currentScheduled: ActivityView = {
+      ...makeActivity("ACT-001", "2026-11-19"),
+      version: 4,
+      status: "COMPLETED",
+      completion: activeCompletion,
+      completionNotes: activeCompletion.completionNotes,
+      completionHistory: [undoneCompletion, activeCompletion],
+    };
+
+    const oldHistoryEntry: ActivityView = {
+      ...currentScheduled,
+      completion: undoneCompletion,
+      completionNotes: undoneCompletion.completionNotes,
+    };
+
+    const resolvedFromMonth = resolveCalendarSelectedActivity(oldHistoryEntry, [currentScheduled]);
+    expect(resolvedFromMonth?.completion?.id).toBe("comp-2");
+    expect(resolvedFromMonth?.completionNotes).toBe("Current active notes");
+
+    // Also resolves safely when scheduledActivities doesn't include that month (falls back to completionHistory)
+    const resolvedFromFallback = resolveCalendarSelectedActivity(oldHistoryEntry, []);
+    expect(resolvedFromFallback?.completion?.id).toBe("comp-2");
+    expect(resolvedFromFallback?.completionNotes).toBe("Current active notes");
+
+    // And when the occurrence is currently reopened (no active completion), completion becomes null
+    const reopenedEntry: ActivityView = {
+      ...makeActivity("ACT-002", "2026-11-20"),
+      version: 3,
+      status: "SCHEDULED",
+      completion: undoneCompletion,
+      completionNotes: undoneCompletion.completionNotes,
+      completionHistory: [undoneCompletion],
+    };
+    const resolvedReopened = resolveCalendarSelectedActivity(reopenedEntry, []);
+    expect(resolvedReopened?.completion).toBeNull();
+    expect(resolvedReopened?.completionNotes).toBeNull();
+  });
+
+  it("Findings 1 & 5: describes replayed completion and undo outcomes accurately based on server status", () => {
+    const reopenedReplay: ActivityView = {
+      ...makeActivity("ACT-001", "2026-11-19"),
+      status: "SCHEDULED",
+      completion: null,
+    };
+    expect(describeCompletionOutcome(reopenedReplay, false)).toEqual({
+      kind: "reopened",
+      title: "Activity ACT-001 is still Scheduled",
+      body: expect.stringContaining("reopened"),
+    });
+
+    const completedAfterUndoReplay: ActivityView = {
+      ...makeActivity("ACT-001", "2026-11-19"),
+      status: "COMPLETED",
+    };
+    expect(describeUndoOutcome(completedAfterUndoReplay)).toEqual({
+      kind: "completed",
+      title: "Activity ACT-001 is Completed",
+      body: expect.stringContaining("new completion remains active"),
+    });
+
+    expect(describeUndoOutcome(reopenedReplay)).toEqual({
+      kind: "undone",
+      title: "Activity ACT-001 reopened",
+      body: expect.stringContaining("Completion undone"),
+    });
+  });
+
+  it("Finding 6: describes replayed completion and undo outcomes on a Cancelled activity accurately", () => {
+    const cancelledReplay: ActivityView = {
+      ...makeActivity("ACT-009", "2026-11-19"),
+      status: "CANCELLED",
+      cancellation: {
+        reason: "Tank offline",
+        cancelledBy: "owner1",
+        cancelledAt: "2026-11-19T10:00:00+08:00",
+      },
+      completion: null,
+    };
+
+    expect(describeCompletionOutcome(cancelledReplay, false)).toEqual({
+      kind: "cancelled",
+      title: "Activity ACT-009 is already Cancelled",
+      body: expect.stringContaining("was cancelled"),
+    });
+
+    expect(describeUndoOutcome(cancelledReplay)).toEqual({
+      kind: "cancelled",
+      title: "Activity ACT-009 is already Cancelled",
+      body: expect.stringContaining("was cancelled"),
+    });
   });
 });

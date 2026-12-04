@@ -2,6 +2,7 @@ import type { Queryable } from "../../db/database.js";
 import {
   type ActivityChangeView,
   type ActivityCompletionCorrectionView,
+  type ActivityCompletionView,
   type ActivityEditScope,
   type ActivitySeriesSummary,
   type ActivityView,
@@ -33,6 +34,7 @@ export interface OccurrenceDbRow {
   seriesIndex: number | null;
   createdByUsername: string;
   createdAt: Date | string;
+  completionId: string | null;
   actualCompletedAt: Date | string | null;
   completionNotes: string | null;
   originalActualCompletedAt: Date | string | null;
@@ -41,9 +43,38 @@ export interface OccurrenceDbRow {
   recordedAt: Date | string | null;
 }
 
+export interface CompletionHistoryDbRow extends OccurrenceDbRow {
+  completionId: string;
+  actualCompletedAt: Date | string;
+  completionNotes: string;
+  originalActualCompletedAt: Date | string;
+  originalCompletionNotes: string;
+  recordedByUsername: string;
+  recordedAt: Date | string;
+  undoneAt: Date | string | null;
+  undoneByUsername: string | null;
+  undoReason: string | null;
+  hasActiveCompletion: boolean;
+}
+
+export interface CompletionRecordDbRow {
+  id: string;
+  occurrenceId: string;
+  actualCompletedAt: Date | string;
+  completionNotes: string;
+  originalActualCompletedAt: Date | string;
+  originalCompletionNotes: string;
+  recordedByUsername: string;
+  recordedAt: Date | string;
+  undoneAt: Date | string | null;
+  undoneByUsername: string | null;
+  undoReason: string | null;
+}
+
 export interface CompletionCorrectionDbRow {
   id: string;
   occurrenceId: string;
+  completionId: string;
   previousActualCompletedAt: Date | string;
   newActualCompletedAt: Date | string;
   previousCompletionNotes: string;
@@ -82,7 +113,7 @@ export interface ScheduleRequestDbRow {
 
 export interface MutationRequestDbRow {
   requestKey: string;
-  operation: "EDIT" | "CANCEL" | "CORRECT_COMPLETION";
+  operation: "EDIT" | "CANCEL" | "COMPLETE" | "CORRECT_COMPLETION" | "UNDO_COMPLETION";
   targetReference: string;
   scope: ActivityEditScope;
   payloadFingerprint: string;
@@ -147,11 +178,44 @@ function toCorrectionView(row: CompletionCorrectionDbRow): ActivityCompletionCor
   };
 }
 
+function toCompletionView(
+  row: CompletionRecordDbRow,
+  corrections: ActivityCompletionCorrectionView[] = [],
+): ActivityCompletionView {
+  const actualAt = toDate(row.actualCompletedAt);
+  const originalActualAt = toDate(row.originalActualCompletedAt);
+  const recordedAt = toDate(row.recordedAt);
+  const isUndone = row.undoneAt !== null && row.undoReason !== null;
+  return {
+    id: row.id,
+    status: isUndone ? "UNDONE" : "ACTIVE",
+    actualCompletedAt: formatManilaIso(actualAt),
+    completedDate: formatManilaDate(actualAt),
+    completedTime: formatManilaTime(actualAt),
+    notes: row.completionNotes,
+    completionNotes: row.completionNotes,
+    recordedBy: row.recordedByUsername,
+    recordedAt: formatManilaIso(recordedAt),
+    originalActualCompletedAt: formatManilaIso(originalActualAt),
+    originalCompletedDate: formatManilaDate(originalActualAt),
+    originalCompletedTime: formatManilaTime(originalActualAt),
+    originalCompletionNotes: row.originalCompletionNotes,
+    corrections,
+    undone: isUndone
+      ? {
+          reason: row.undoReason!,
+          undoneBy: row.undoneByUsername!,
+          undoneAt: formatManilaIso(toDate(row.undoneAt!)),
+        }
+      : null,
+  };
+}
+
 export function toActivityView(
   row: OccurrenceDbRow,
   now: Date,
   scheduleHistory: ActivityChangeView[] = [],
-  completionCorrections: ActivityCompletionCorrectionView[] = [],
+  completionHistory: ActivityCompletionView[] = [],
 ): ActivityView {
   const scheduledAt = toDate(row.scheduledAt);
   const originalScheduledAt = toDate(row.originalScheduledAt);
@@ -159,30 +223,41 @@ export function toActivityView(
   const cancelled = row.cancelledAt !== null && row.cancellationReason !== null;
   const completed =
     !cancelled &&
+    row.completionId !== null &&
     row.actualCompletedAt !== null &&
     row.completionNotes !== null &&
     row.recordedAt !== null;
 
   let completion: ActivityView["completion"] = null;
   if (completed) {
-    const actualAt = toDate(row.actualCompletedAt!);
-    const originalActualAt = toDate(row.originalActualCompletedAt ?? row.actualCompletedAt!);
-    const recordedAt = toDate(row.recordedAt!);
-    completion = {
-      actualCompletedAt: formatManilaIso(actualAt),
-      completedDate: formatManilaDate(actualAt),
-      completedTime: formatManilaTime(actualAt),
-      notes: row.completionNotes!,
-      completionNotes: row.completionNotes!,
-      recordedBy: row.recordedByUsername!,
-      recordedAt: formatManilaIso(recordedAt),
-      originalActualCompletedAt: formatManilaIso(originalActualAt),
-      originalCompletedDate: formatManilaDate(originalActualAt),
-      originalCompletedTime: formatManilaTime(originalActualAt),
-      originalCompletionNotes: row.originalCompletionNotes ?? row.completionNotes!,
-      corrections: completionCorrections,
-    };
+    const fromHistory = completionHistory.find((entry) => entry.id === row.completionId);
+    if (fromHistory) {
+      completion = fromHistory;
+    } else {
+      const actualAt = toDate(row.actualCompletedAt!);
+      const originalActualAt = toDate(row.originalActualCompletedAt ?? row.actualCompletedAt!);
+      const recordedAt = toDate(row.recordedAt!);
+      completion = {
+        id: row.completionId!,
+        status: "ACTIVE",
+        actualCompletedAt: formatManilaIso(actualAt),
+        completedDate: formatManilaDate(actualAt),
+        completedTime: formatManilaTime(actualAt),
+        notes: row.completionNotes!,
+        completionNotes: row.completionNotes!,
+        recordedBy: row.recordedByUsername!,
+        recordedAt: formatManilaIso(recordedAt),
+        originalActualCompletedAt: formatManilaIso(originalActualAt),
+        originalCompletedDate: formatManilaDate(originalActualAt),
+        originalCompletedTime: formatManilaTime(originalActualAt),
+        originalCompletionNotes: row.originalCompletionNotes ?? row.completionNotes!,
+        corrections: [],
+        undone: null,
+      };
+    }
   }
+
+  const effectiveHistory = completionHistory.length > 0 ? completionHistory : completion ? [completion] : [];
 
   const cancellation = cancelled
     ? {
@@ -221,6 +296,80 @@ export function toActivityView(
     recordedBy: completion?.recordedBy ?? null,
     recordedAt: completion?.recordedAt ?? null,
     completion,
+    completionHistory: effectiveHistory,
+  };
+}
+
+export function toCompletionHistoryActivityView(
+  row: CompletionHistoryDbRow,
+  now: Date,
+  scheduleHistory: ActivityChangeView[] = [],
+  completionHistory: ActivityCompletionView[] = [],
+): ActivityView {
+  const scheduledAt = toDate(row.scheduledAt);
+  const originalScheduledAt = toDate(row.originalScheduledAt);
+  const createdAt = toDate(row.createdAt);
+  const cancelled = row.cancelledAt !== null && row.cancellationReason !== null;
+
+  const entryCompletion =
+    completionHistory.find((entry) => entry.id === row.completionId) ??
+    toCompletionView(
+      {
+        id: row.completionId,
+        occurrenceId: row.id,
+        actualCompletedAt: row.actualCompletedAt,
+        completionNotes: row.completionNotes,
+        originalActualCompletedAt: row.originalActualCompletedAt,
+        originalCompletionNotes: row.originalCompletionNotes,
+        recordedByUsername: row.recordedByUsername,
+        recordedAt: row.recordedAt,
+        undoneAt: row.undoneAt,
+        undoneByUsername: row.undoneByUsername,
+        undoReason: row.undoReason,
+      },
+      [],
+    );
+
+  const effectiveHistory = completionHistory.length > 0 ? completionHistory : [entryCompletion];
+
+  const cancellation = cancelled
+    ? {
+      reason: row.cancellationReason!,
+      cancelledBy: row.cancelledByUsername!,
+      cancelledAt: formatManilaIso(toDate(row.cancelledAt!)),
+    }
+    : null;
+
+  return {
+    reference: row.reference,
+    version: row.version,
+    name: row.name,
+    scheduledAt: formatManilaIso(scheduledAt),
+    scheduledDate: formatManilaDate(scheduledAt),
+    scheduledTime: formatManilaTime(scheduledAt),
+    scheduleNotes: row.scheduleNotes,
+    originalName: row.originalName,
+    originalScheduledAt: formatManilaIso(originalScheduledAt),
+    originalScheduledDate: formatManilaDate(originalScheduledAt),
+    originalScheduledTime: formatManilaTime(originalScheduledAt),
+    originalScheduleNotes: row.originalScheduleNotes,
+    status: deriveActivityStatus(scheduledAt, !cancelled && row.hasActiveCompletion, now, cancelled),
+    recurrence: row.seriesRecurrence ?? "ONE_TIME",
+    seriesReference: row.seriesReference ?? null,
+    seriesIndex: row.seriesIndex ?? null,
+    seriesEndDate: row.seriesEndDate ?? null,
+    cancellation,
+    scheduleHistory,
+    createdBy: row.createdByUsername,
+    createdAt: formatManilaIso(createdAt),
+    actualCompletedAt: entryCompletion.actualCompletedAt,
+    completedDate: entryCompletion.completedDate,
+    completedTime: entryCompletion.completedTime,
+    completionNotes: entryCompletion.completionNotes,
+    recordedBy: entryCompletion.recordedBy,
+    recordedAt: entryCompletion.recordedAt,
+    completion: entryCompletion,
+    completionHistory: effectiveHistory,
   };
 }
 
@@ -261,6 +410,7 @@ const OCCURRENCE_SELECT = `
          o.series_index AS "seriesIndex",
          creator.username AS "createdByUsername",
          o.created_at AS "createdAt",
+         c.id AS "completionId",
          c.actual_completed_at AS "actualCompletedAt",
          c.completion_notes AS "completionNotes",
          c.original_actual_completed_at AS "originalActualCompletedAt",
@@ -271,8 +421,53 @@ const OCCURRENCE_SELECT = `
     JOIN app_users creator ON creator.id = o.created_by_user_id
     LEFT JOIN app_users canceller ON canceller.id = o.cancelled_by_user_id
     LEFT JOIN calendar_series s ON s.id = o.series_id
-    LEFT JOIN calendar_completions c ON c.occurrence_id = o.id
+    LEFT JOIN calendar_completions c ON c.occurrence_id = o.id AND c.undone_at IS NULL
     LEFT JOIN app_users recorder ON recorder.id = c.recorded_by_user_id`;
+
+const COMPLETION_HISTORY_SELECT = `
+  SELECT o.id,
+         o.reference,
+         o.version,
+         o.request_key AS "requestKey",
+         o.name,
+         o.scheduled_at AS "scheduledAt",
+         o.schedule_notes AS "scheduleNotes",
+         o.original_name AS "originalName",
+         o.original_scheduled_at AS "originalScheduledAt",
+         o.original_schedule_notes AS "originalScheduleNotes",
+         o.cancelled_at AS "cancelledAt",
+         canceller.username AS "cancelledByUsername",
+         o.cancellation_reason AS "cancellationReason",
+         o.series_id AS "seriesId",
+         s.reference AS "seriesReference",
+         s.recurrence AS "seriesRecurrence",
+         s.end_date::text AS "seriesEndDate",
+         o.series_index AS "seriesIndex",
+         creator.username AS "createdByUsername",
+         o.created_at AS "createdAt",
+         c.id AS "completionId",
+         c.actual_completed_at AS "actualCompletedAt",
+         c.completion_notes AS "completionNotes",
+         c.original_actual_completed_at AS "originalActualCompletedAt",
+         c.original_completion_notes AS "originalCompletionNotes",
+         recorder.username AS "recordedByUsername",
+         c.recorded_at AS "recordedAt",
+         c.undone_at AS "undoneAt",
+         undoer.username AS "undoneByUsername",
+         c.undo_reason AS "undoReason",
+         EXISTS (
+           SELECT 1
+             FROM calendar_completions ac
+            WHERE ac.occurrence_id = o.id
+              AND ac.undone_at IS NULL
+         ) AS "hasActiveCompletion"
+    FROM calendar_occurrences o
+    JOIN app_users creator ON creator.id = o.created_by_user_id
+    LEFT JOIN app_users canceller ON canceller.id = o.cancelled_by_user_id
+    LEFT JOIN calendar_series s ON s.id = o.series_id
+    JOIN calendar_completions c ON c.occurrence_id = o.id
+    LEFT JOIN app_users recorder ON recorder.id = c.recorded_by_user_id
+    LEFT JOIN app_users undoer ON undoer.id = c.undone_by_user_id`;
 
 /** PostgreSQL persistence adapter for Calendar occurrences, series, history, and completions. */
 export const calendarRepository = {
@@ -393,16 +588,17 @@ export const calendarRepository = {
     return map;
   },
 
-  async loadCompletionCorrectionsByOccurrenceIds(
+  async loadCompletionCorrectionsByCompletionIds(
     db: Queryable,
-    occurrenceIds: string[],
+    completionIds: string[],
   ): Promise<Map<string, ActivityCompletionCorrectionView[]>> {
     const map = new Map<string, ActivityCompletionCorrectionView[]>();
-    if (occurrenceIds.length === 0) return map;
-    const uniqueIds = Array.from(new Set(occurrenceIds));
+    if (completionIds.length === 0) return map;
+    const uniqueIds = Array.from(new Set(completionIds));
     const { rows } = await db.query<CompletionCorrectionDbRow>(
       `SELECT cc.id,
               cc.occurrence_id AS "occurrenceId",
+              cc.completion_id AS "completionId",
               cc.previous_actual_completed_at AS "previousActualCompletedAt",
               cc.new_actual_completed_at AS "newActualCompletedAt",
               cc.previous_completion_notes AS "previousCompletionNotes",
@@ -412,13 +608,51 @@ export const calendarRepository = {
               cc.corrected_at AS "correctedAt"
          FROM calendar_completion_corrections cc
          JOIN app_users actor ON actor.id = cc.corrected_by_user_id
-        WHERE cc.occurrence_id = ANY($1::uuid[])
+        WHERE cc.completion_id = ANY($1::uuid[])
         ORDER BY cc.resulting_version ASC, cc.corrected_at ASC, cc.id ASC`,
       [uniqueIds],
     );
     for (const row of rows) {
-      const list = map.get(row.occurrenceId) ?? [];
+      const list = map.get(row.completionId) ?? [];
       list.push(toCorrectionView(row));
+      map.set(row.completionId, list);
+    }
+    return map;
+  },
+
+  async loadCompletionsByOccurrenceIds(
+    db: Queryable,
+    occurrenceIds: string[],
+  ): Promise<Map<string, ActivityCompletionView[]>> {
+    const map = new Map<string, ActivityCompletionView[]>();
+    if (occurrenceIds.length === 0) return map;
+    const uniqueIds = Array.from(new Set(occurrenceIds));
+    const { rows } = await db.query<CompletionRecordDbRow>(
+      `SELECT c.id,
+              c.occurrence_id AS "occurrenceId",
+              c.actual_completed_at AS "actualCompletedAt",
+              c.completion_notes AS "completionNotes",
+              c.original_actual_completed_at AS "originalActualCompletedAt",
+              c.original_completion_notes AS "originalCompletionNotes",
+              recorder.username AS "recordedByUsername",
+              c.recorded_at AS "recordedAt",
+              c.undone_at AS "undoneAt",
+              undoer.username AS "undoneByUsername",
+              c.undo_reason AS "undoReason"
+         FROM calendar_completions c
+         JOIN app_users recorder ON recorder.id = c.recorded_by_user_id
+         LEFT JOIN app_users undoer ON undoer.id = c.undone_by_user_id
+        WHERE c.occurrence_id = ANY($1::uuid[])
+        ORDER BY c.recorded_at ASC, c.id ASC`,
+      [uniqueIds],
+    );
+    const correctionsByCompletion = await this.loadCompletionCorrectionsByCompletionIds(
+      db,
+      rows.map((row) => row.id),
+    );
+    for (const row of rows) {
+      const list = map.get(row.occurrenceId) ?? [];
+      list.push(toCompletionView(row, correctionsByCompletion.get(row.id) ?? []));
       map.set(row.occurrenceId, list);
     }
     return map;
@@ -627,7 +861,7 @@ export const calendarRepository = {
     tx: Queryable,
     input: {
       requestKey: string;
-      operation: "EDIT" | "CANCEL" | "CORRECT_COMPLETION";
+      operation: "EDIT" | "CANCEL" | "COMPLETE" | "CORRECT_COMPLETION" | "UNDO_COMPLETION";
       targetReference: string;
       scope: ActivityEditScope;
       payloadFingerprint: string;
@@ -786,6 +1020,29 @@ export const calendarRepository = {
     );
   },
 
+  async hasPriorUndoneCompletion(db: Queryable, occurrenceId: string): Promise<boolean> {
+    const { rows } = await db.query<{ id: string }>(
+      `SELECT id
+         FROM calendar_completions
+        WHERE occurrence_id = $1
+          AND undone_at IS NOT NULL
+        LIMIT 1`,
+      [occurrenceId],
+    );
+    return rows.length > 0;
+  },
+
+  async findCorrectionCompletionIdByRequestKey(db: Queryable, requestKey: string): Promise<string | null> {
+    const { rows } = await db.query<{ completionId: string }>(
+      `SELECT completion_id AS "completionId"
+         FROM calendar_completion_corrections
+        WHERE request_key = $1
+        LIMIT 1`,
+      [requestKey],
+    );
+    return rows[0]?.completionId ?? null;
+  },
+
   async lockOccurrenceForCompletion(
     tx: Queryable,
     reference: string,
@@ -814,7 +1071,7 @@ export const calendarRepository = {
       `INSERT INTO calendar_completions
          (occurrence_id, actual_completed_at, completion_notes, original_actual_completed_at, original_completion_notes, recorded_by_user_id, recorded_at)
        VALUES ($1, $2, $3, $2, $3, $4, $5)
-       ON CONFLICT (occurrence_id) DO NOTHING
+       ON CONFLICT (occurrence_id) WHERE undone_at IS NULL DO NOTHING
        RETURNING id`,
       [
         input.occurrenceId,
@@ -835,6 +1092,7 @@ export const calendarRepository = {
     tx: Queryable,
     input: {
       occurrenceId: string;
+      completionId: string;
       requestKey: string;
       previousActualCompletedAt: Date;
       newActualCompletedAt: Date;
@@ -845,13 +1103,19 @@ export const calendarRepository = {
       correctedAt: Date;
     },
   ): Promise<void> {
-    await tx.query(
+    const { rows: updatedCompletion } = await tx.query<{ id: string }>(
       `UPDATE calendar_completions
-          SET actual_completed_at = $2,
-              completion_notes = $3
-        WHERE occurrence_id = $1`,
-      [input.occurrenceId, input.newActualCompletedAt, input.newCompletionNotes],
+          SET actual_completed_at = $3,
+              completion_notes = $4
+        WHERE id = $1
+          AND occurrence_id = $2
+          AND undone_at IS NULL
+        RETURNING id`,
+      [input.completionId, input.occurrenceId, input.newActualCompletedAt, input.newCompletionNotes],
     );
+    if (updatedCompletion.length === 0) {
+      throw new Error("Expected active completion row to update during correction.");
+    }
     const { rows: versionRows } = await tx.query<{ version: number }>(
       `UPDATE calendar_occurrences
           SET version = version + 1
@@ -862,10 +1126,11 @@ export const calendarRepository = {
     const resultingVersion = versionRows[0]!.version;
     await tx.query(
       `INSERT INTO calendar_completion_corrections
-         (occurrence_id, resulting_version, request_key, previous_actual_completed_at, new_actual_completed_at, previous_completion_notes, new_completion_notes, reason, corrected_by_user_id, corrected_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+         (occurrence_id, completion_id, resulting_version, request_key, previous_actual_completed_at, new_actual_completed_at, previous_completion_notes, new_completion_notes, reason, corrected_by_user_id, corrected_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
       [
         input.occurrenceId,
+        input.completionId,
         resultingVersion,
         input.requestKey,
         input.previousActualCompletedAt,
@@ -879,6 +1144,36 @@ export const calendarRepository = {
     );
   },
 
+  async undoCompletion(
+    tx: Queryable,
+    input: {
+      occurrenceId: string;
+      completionId: string;
+      requestKey: string;
+      reason: string;
+      undoneByUserId: string;
+      undoneAt: Date;
+    },
+  ): Promise<boolean> {
+    const { rows } = await tx.query<{ id: string }>(
+      `UPDATE calendar_completions
+          SET undone_at = $4,
+              undone_by_user_id = $5,
+              undo_reason = $6,
+              undo_request_key = $3
+        WHERE id = $1
+          AND occurrence_id = $2
+          AND undone_at IS NULL
+        RETURNING id`,
+      [input.completionId, input.occurrenceId, input.requestKey, input.undoneAt, input.undoneByUserId, input.reason],
+    );
+    if (rows.length === 0) {
+      return false;
+    }
+    await tx.query(`UPDATE calendar_occurrences SET version = version + 1 WHERE id = $1`, [input.occurrenceId]);
+    return true;
+  },
+
   async listScheduledInWindow(db: Queryable, startUtc: Date, endUtc: Date): Promise<OccurrenceDbRow[]> {
     const { rows } = await db.query<OccurrenceDbRow>(
       `${OCCURRENCE_SELECT}
@@ -889,11 +1184,11 @@ export const calendarRepository = {
     return rows;
   },
 
-  async listCompletedInWindow(db: Queryable, startUtc: Date, endUtc: Date): Promise<OccurrenceDbRow[]> {
-    const { rows } = await db.query<OccurrenceDbRow>(
-      `${OCCURRENCE_SELECT}
-        WHERE o.cancelled_at IS NULL AND c.id IS NOT NULL AND c.actual_completed_at >= $1 AND c.actual_completed_at < $2
-        ORDER BY c.actual_completed_at DESC, o.reference DESC`,
+  async listCompletedInWindow(db: Queryable, startUtc: Date, endUtc: Date): Promise<CompletionHistoryDbRow[]> {
+    const { rows } = await db.query<CompletionHistoryDbRow>(
+      `${COMPLETION_HISTORY_SELECT}
+        WHERE c.actual_completed_at >= $1 AND c.actual_completed_at < $2
+        ORDER BY c.actual_completed_at DESC, c.recorded_at DESC, o.reference DESC, c.id DESC`,
       [startUtc, endUtc],
     );
     return rows;

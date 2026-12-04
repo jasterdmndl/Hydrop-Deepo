@@ -727,7 +727,10 @@ describe("shared sign-in and module entry", () => {
         );
 
         const newlyApplied = await runMigrations(upgradeDb);
-        expect(newlyApplied).toEqual(["0025_auth_password_recovery.sql"]);
+        expect(newlyApplied).toEqual([
+          "0025_auth_password_recovery.sql",
+          "0026_calendar_undo_completion.sql",
+        ]);
 
         const app = createApp({ db: upgradeDb, clock: new ManualClock(START) });
 
