@@ -719,9 +719,16 @@ export function inventoryRoutes(db: Database): Router {
       return;
     }
 
-    const unit = parseStockUnit(body.unit);
+    const unit = parseStockUnit(body.unit, category);
     if (!unit) {
-      sendError(res, 400, "VALIDATION_FAILED", "Enter the confirmed stock unit (e.g. pcs).");
+      sendError(
+        res,
+        400,
+        "VALIDATION_FAILED",
+        category === "MERCHANDISE"
+          ? "Choose a valid stock unit for merchandise (pcs, packs, bags, sacks, boxes, bottles, sets, or rolls)."
+          : "Choose a valid stock unit (pcs, packs, bags, sacks, boxes, bottles, sets, rolls, L, mL, gal, kg, or g).",
+      );
       return;
     }
 

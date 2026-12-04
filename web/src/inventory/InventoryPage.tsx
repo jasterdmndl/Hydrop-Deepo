@@ -42,13 +42,16 @@ import {
   type InventoryItemView,
   type InventoryPermissions,
   isUncertainSubmissionError,
+  isAllowedStockUnit,
   isValidInventoryItemPayload,
   isValidSavedMovementItemPayload,
   isValidStockMovementPayload,
   loadPendingMovementAttempts,
   matchesPendingMovementAttempt,
+  MERCHANDISE_STOCK_UNIT_OPTIONS,
   mergeRefreshedInventoryItems,
   type MovementCoverageMode,
+  OPERATING_SUPPLY_STOCK_UNIT_GROUPS,
   parseLowStockLevelInput,
   parseMovementQuantityInput,
   parseOpeningQuantityInput,
@@ -1161,8 +1164,8 @@ export function InventoryPage() {
       setAddProductError("Short description must be 160 characters or fewer.");
       return;
     }
-    if (!trimmedUnit || trimmedUnit.length > 30) {
-      setAddProductError("Enter the stock unit (e.g. pcs).");
+    if (!trimmedUnit || !isAllowedStockUnit(trimmedUnit, productCategory)) {
+      setAddProductError("Choose a valid stock unit.");
       return;
     }
     if (!productUnitConfirmed) {
@@ -3369,6 +3372,10 @@ export function InventoryPage() {
                     setProductCategory(nextCategory);
                     if (nextCategory === "MERCHANDISE") {
                       setProductAllowDecimal(false);
+                      if (!isAllowedStockUnit(productUnit, "MERCHANDISE")) {
+                        setProductUnit("pcs");
+                        setProductUnitConfirmed(false);
+                      }
                     }
                     setAddProductError(null);
                   }}
@@ -3423,17 +3430,32 @@ export function InventoryPage() {
               <div className="field-row">
                 <label className="field">
                   <span>Stock unit *</span>
-                  <input
-                    type="text"
-                    maxLength={30}
-                    placeholder={productCategory === "OPERATING_SUPPLY" ? "e.g. L, kg, pcs" : "e.g. pcs"}
+                  <select
+                    aria-label="Stock unit"
                     disabled={creatingProduct}
                     value={productUnit}
                     onChange={(e) => {
                       setProductUnit(e.target.value);
+                      setProductUnitConfirmed(false);
                       setAddProductError(null);
                     }}
-                  />
+                  >
+                    {productCategory === "MERCHANDISE"
+                      ? MERCHANDISE_STOCK_UNIT_OPTIONS.map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))
+                      : OPERATING_SUPPLY_STOCK_UNIT_GROUPS.map((group) => (
+                          <optgroup key={group.label} label={group.label}>
+                            {group.options.map((option) => (
+                              <option key={option.value} value={option.value}>
+                                {option.label}
+                              </option>
+                            ))}
+                          </optgroup>
+                        ))}
+                  </select>
                   <small>Enter deliveries and counts in this same unit (no pack conversion).</small>
                 </label>
 

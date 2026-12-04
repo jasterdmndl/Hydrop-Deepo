@@ -2286,7 +2286,7 @@ describe("Final Inventory Task 1 — operating supplies, receiving, usage, and D
     const supplyRes = await postProduct(ctx, owner, {
       category: "OPERATING_SUPPLY",
       name: "Sanitizing Tabs",
-      unit: "tabs",
+      unit: "pcs",
       allowDecimalQuantity: false,
       unitConfirmed: true,
     });
@@ -5117,5 +5117,65 @@ describe("Final Inventory Task 4 — integrated application verification (DEC-09
     });
     expect(hist.body.movements).toEqual([]);
     expect(hist.body.reconciliations).toEqual([]);
+  });
+
+  it("restricts stock units on product creation to approved allowlists per item type", async () => {
+    // Reject numbers, random letters, and symbols for both Merchandise and Operating Supply
+    for (const invalidUnit of ["123", "asdf", "@@@", "   ", "containers"]) {
+      const badMerch = await postProduct(ctx, owner, {
+        category: "MERCHANDISE",
+        name: `Bad Merch ${invalidUnit}`,
+        unit: invalidUnit,
+        unitConfirmed: true,
+        unitPriceCentavos: 1500,
+      });
+      expect(badMerch.status).toBe(400);
+      expect(badMerch.body.error.code).toBe("VALIDATION_FAILED");
+
+      const badSupply = await postProduct(ctx, owner, {
+        category: "OPERATING_SUPPLY",
+        name: `Bad Supply ${invalidUnit}`,
+        unit: invalidUnit,
+        unitConfirmed: true,
+      });
+      expect(badSupply.status).toBe(400);
+      expect(badSupply.body.error.code).toBe("VALIDATION_FAILED");
+    }
+
+    // Reject volume/weight units on Merchandise, accept them on Operating Supply
+    for (const supplyOnlyUnit of ["L", "kg"]) {
+      const merchRejected = await postProduct(ctx, owner, {
+        category: "MERCHANDISE",
+        name: `Merch ${supplyOnlyUnit}`,
+        unit: supplyOnlyUnit,
+        unitConfirmed: true,
+        unitPriceCentavos: 2000,
+      });
+      expect(merchRejected.status).toBe(400);
+      expect(merchRejected.body.error.code).toBe("VALIDATION_FAILED");
+
+      const supplyAccepted = await postProduct(ctx, owner, {
+        category: "OPERATING_SUPPLY",
+        name: `Supply ${supplyOnlyUnit}`,
+        unit: supplyOnlyUnit,
+        allowDecimalQuantity: true,
+        unitConfirmed: true,
+      });
+      expect(supplyAccepted.status).toBe(201);
+      expect(supplyAccepted.body.item.unit).toBe(supplyOnlyUnit);
+    }
+
+    // Accept approved count units for Merchandise
+    for (const countUnit of ["pcs", "boxes", "sacks"]) {
+      const merchAccepted = await postProduct(ctx, owner, {
+        category: "MERCHANDISE",
+        name: `Merch ${countUnit}`,
+        unit: countUnit,
+        unitConfirmed: true,
+        unitPriceCentavos: 2500,
+      });
+      expect(merchAccepted.status).toBe(201);
+      expect(merchAccepted.body.item.unit).toBe(countUnit);
+    }
   });
 });

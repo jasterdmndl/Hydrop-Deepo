@@ -22,11 +22,14 @@ import {
   getStockStatusMeta,
   groupInventoryItems,
   type InventoryItemView,
+  isAllowedStockUnit,
   isUncertainSubmissionError,
   isValidSavedMovementItemPayload,
   loadPendingMovementAttempts,
   MAX_OPENING_QUANTITY,
+  MERCHANDISE_STOCK_UNIT_OPTIONS,
   mergeRefreshedInventoryItems,
+  OPERATING_SUPPLY_STOCK_UNIT_GROUPS,
   parseLowStockLevelInput,
   parseMovementQuantityInput,
   parseOpeningQuantityInput,
@@ -1247,5 +1250,26 @@ describe("inventoryView helpers", () => {
       pendingReview: false,
       requiresCountBeforeNegative: false,
     });
+  });
+
+  it("validates approved stock units per item type and rejects free-form numbers or random text", () => {
+    for (const option of MERCHANDISE_STOCK_UNIT_OPTIONS) {
+      expect(isAllowedStockUnit(option.value, "MERCHANDISE")).toBe(true);
+      expect(isAllowedStockUnit(option.value, "OPERATING_SUPPLY")).toBe(true);
+    }
+
+    const supplyOnlyUnits = OPERATING_SUPPLY_STOCK_UNIT_GROUPS.filter((g) => g.label !== "Count")
+      .flatMap((g) => g.options.map((o) => o.value));
+    expect(supplyOnlyUnits).toEqual(["L", "mL", "gal", "kg", "g"]);
+
+    for (const unit of supplyOnlyUnits) {
+      expect(isAllowedStockUnit(unit, "MERCHANDISE")).toBe(false);
+      expect(isAllowedStockUnit(unit, "OPERATING_SUPPLY")).toBe(true);
+    }
+
+    for (const invalid of ["123", "asdf", "@@@", "", "   ", "containers"]) {
+      expect(isAllowedStockUnit(invalid, "MERCHANDISE")).toBe(false);
+      expect(isAllowedStockUnit(invalid, "OPERATING_SUPPLY")).toBe(false);
+    }
   });
 });

@@ -269,6 +269,69 @@ export const QUANTITY_SCALE = 10_000;
 export const MAX_OPENING_QUANTITY = 1_000_000;
 export const MAX_UNIT_PRICE_CENTAVOS = 10_000_000;
 
+export interface StockUnitOption {
+  value: string;
+  label: string;
+}
+
+export interface StockUnitGroup {
+  label: string;
+  options: readonly StockUnitOption[];
+}
+
+export const MERCHANDISE_STOCK_UNIT_OPTIONS: readonly StockUnitOption[] = [
+  { value: "pcs", label: "pcs" },
+  { value: "packs", label: "packs" },
+  { value: "bags", label: "bags" },
+  { value: "sacks", label: "sacks" },
+  { value: "boxes", label: "boxes" },
+  { value: "bottles", label: "bottles" },
+  { value: "sets", label: "sets" },
+  { value: "rolls", label: "rolls" },
+];
+
+export const OPERATING_SUPPLY_STOCK_UNIT_GROUPS: readonly StockUnitGroup[] = [
+  {
+    label: "Count",
+    options: MERCHANDISE_STOCK_UNIT_OPTIONS,
+  },
+  {
+    label: "Volume",
+    options: [
+      { value: "L", label: "L (liters)" },
+      { value: "mL", label: "mL (milliliters)" },
+      { value: "gal", label: "gal (gallons)" },
+    ],
+  },
+  {
+    label: "Weight",
+    options: [
+      { value: "kg", label: "kg (kilograms)" },
+      { value: "g", label: "g (grams)" },
+    ],
+  },
+];
+
+const MERCHANDISE_STOCK_UNIT_SET = new Set(
+  MERCHANDISE_STOCK_UNIT_OPTIONS.map((option) => option.value),
+);
+
+const OPERATING_SUPPLY_STOCK_UNIT_SET = new Set(
+  OPERATING_SUPPLY_STOCK_UNIT_GROUPS.flatMap((group) =>
+    group.options.map((option) => option.value),
+  ),
+);
+
+export function isAllowedStockUnit(
+  unit: string,
+  category: "MERCHANDISE" | "OPERATING_SUPPLY",
+): boolean {
+  const trimmed = unit.trim();
+  return category === "MERCHANDISE"
+    ? MERCHANDISE_STOCK_UNIT_SET.has(trimmed)
+    : OPERATING_SUPPLY_STOCK_UNIT_SET.has(trimmed);
+}
+
 const MANILA_OFFSET_MS = 8 * 60 * 60 * 1000;
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 

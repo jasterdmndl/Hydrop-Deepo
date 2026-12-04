@@ -12,6 +12,33 @@ export type FaucetReportingType = "PUSH_TYPE" | "TWIST_TYPE";
 
 export const CONTAINER_SHAPES: readonly ContainerShape[] = ["ROUND", "SLIM"] as const;
 export const FAUCET_REPORTING_TYPES: readonly FaucetReportingType[] = ["PUSH_TYPE", "TWIST_TYPE"] as const;
+export const MERCHANDISE_STOCK_UNITS = [
+  "pcs",
+  "packs",
+  "bags",
+  "sacks",
+  "boxes",
+  "bottles",
+  "sets",
+  "rolls",
+] as const;
+export const OPERATING_SUPPLY_STOCK_UNITS = [
+  "pcs",
+  "packs",
+  "bags",
+  "sacks",
+  "boxes",
+  "bottles",
+  "sets",
+  "rolls",
+  "L",
+  "mL",
+  "gal",
+  "kg",
+  "g",
+] as const;
+export type MerchandiseStockUnit = (typeof MERCHANDISE_STOCK_UNITS)[number];
+export type StockUnit = (typeof OPERATING_SUPPLY_STOCK_UNITS)[number];
 export const BUILT_IN_POS_SECTIONS = {
   CONTAINERS: "CONTAINERS",
   TAKIP_ACCESSORIES: "TAKIP_ACCESSORIES",
@@ -427,11 +454,16 @@ export function parseProductDescription(
   return { ok: true, value: trimmed };
 }
 
-export function parseStockUnit(raw: unknown): string | null {
+export function parseStockUnit(
+  raw: unknown,
+  category: "MERCHANDISE" | "OPERATING_SUPPLY" = "OPERATING_SUPPLY",
+): StockUnit | null {
   if (typeof raw !== "string") return null;
-  const trimmed = raw.trim().replace(/\s+/g, " ");
-  if (!trimmed || trimmed.length > MAX_STOCK_UNIT_LENGTH) return null;
-  return trimmed;
+  const trimmed = raw.trim();
+  const allowed: readonly string[] =
+    category === "MERCHANDISE" ? MERCHANDISE_STOCK_UNITS : OPERATING_SUPPLY_STOCK_UNITS;
+  if (!allowed.includes(trimmed)) return null;
+  return trimmed as StockUnit;
 }
 
 export function parseUnitPriceCentavos(raw: unknown): number | null {
