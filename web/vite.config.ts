@@ -9,6 +9,7 @@ export default defineConfig({
     // The Express API runs separately in development (npm run dev:server).
     proxy: {
       "/api": { target: "http://localhost:3000", changeOrigin: false },
+      "/showcase": { target: "http://localhost:3000", changeOrigin: false },
     },
   },
   test: {

@@ -275,6 +275,15 @@ export function LoginPage({ notice, noticeId }: { notice?: string; noticeId?: nu
             Forgot password?
           </button>
 
+          <a className="button button--secondary button--block login-showcase-link" href="/showcase/">
+            <span className="login-showcase-link__icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
+              </svg>
+            </span>
+            <span>Explore 3D Showcase</span>
+          </a>
+
           <p className="login-meta-note">
             <span className="login-meta-note__icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">

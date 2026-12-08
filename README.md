@@ -37,6 +37,8 @@ Install Git and Node.js 22.9.0 or newer with npm. For this setup, leave `DATABAS
    npm run dev:web
    ```
 
+   *(Optional)* To enable the **Explore 3D Showcase** button (`/showcase/`) locally, run `npm run build:landing` once from the repository root.
+
 5. Open [http://localhost:5173](http://localhost:5173) on that computer. The web app connects to its local API on port `3000`. Sign in as `owner` with the temporary password and choose your own password. Save the one-time recovery code privately, then select **I saved my recovery code** to open the modules.
 
 On later visits, repeat steps 3 and 4 and sign in with your chosen password. Your saved records stay in the same local database.

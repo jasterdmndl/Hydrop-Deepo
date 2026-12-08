@@ -19,7 +19,8 @@
     "recover:owner": "npm run recover:owner -w server --",
     "typecheck": "npm run typecheck -w server && npm run typecheck -w web",
     "test": "npm run test -w server && npm run test -w web",
-    "build": "npm run build -w web && npm run build -w server",
+    "build:landing": "npm --prefix landing ci --no-audit --no-fund && npm --prefix landing run build",
+    "build": "npm run build -w web && npm run build -w server && npm run build:landing",
     "start": "npm run start -w server"
   }
 }

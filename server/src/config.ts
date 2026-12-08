@@ -14,6 +14,7 @@ export interface Config {
   /** Local development database used when DATABASE_URL is not set. */
   pgliteDataDir: string;
   webDistDir: string;
+  landingDistDir: string;
   secureCookies: boolean;
   trustProxy?: number;
 }
@@ -31,6 +32,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     databaseSsl: env.DATABASE_SSL !== "false",
     pgliteDataDir: env.PGLITE_DATA_DIR ?? path.join(SERVER_ROOT, ".data", "pglite"),
     webDistDir: env.WEB_DIST_DIR ?? path.join(SERVER_ROOT, "..", "web", "dist"),
+    landingDistDir: env.LANDING_DIST_DIR ?? path.join(SERVER_ROOT, "..", "landing", "dist"),
     secureCookies: production || env.SECURE_COOKIES === "true",
     trustProxy: production ? 1 : undefined,
   };

@@ -24,6 +24,8 @@ export interface AppOptions {
   trustProxy?: number | boolean;
   /** Built web client to serve, if present. */
   webDistDir?: string;
+  /** Built 3D showcase landing page to serve at /showcase/, if present. */
+  landingDistDir?: string;
 }
 
 /** Composes the single Express application: shared auth plus module routers. */
@@ -52,6 +54,24 @@ export function createApp(options: AppOptions): Express {
   api.use("/inventory", moduleAccess(auth, cookies), inventoryRoutes(options.db));
   api.use((_req, res) => sendError(res, 404, "NOT_FOUND", "Not found."));
   app.use("/api", api);
+
+  if (options.landingDistDir && existsSync(path.join(options.landingDistDir, "index.html"))) {
+    const landingDist = options.landingDistDir;
+    app.use(
+      "/showcase",
+      (req, res, next) => {
+        const pathname = req.originalUrl.split("?")[0] ?? "";
+        if (req.path === "/" && !pathname.endsWith("/")) {
+          const queryIdx = req.originalUrl.indexOf("?");
+          const query = queryIdx >= 0 ? req.originalUrl.slice(queryIdx) : "";
+          res.redirect(301, `/showcase/${query}`);
+          return;
+        }
+        next();
+      },
+      express.static(landingDist, { index: "index.html" }),
+    );
+  }
 
   if (options.webDistDir && existsSync(path.join(options.webDistDir, "index.html"))) {
     const dist = options.webDistDir;

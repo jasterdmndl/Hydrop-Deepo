@@ -12,6 +12,7 @@ const app = createApp({
   secureCookies: config.secureCookies,
   trustProxy: config.trustProxy,
   webDistDir: config.webDistDir,
+  landingDistDir: config.landingDistDir,
 });
 
 const server = app.listen(config.port, () => {
